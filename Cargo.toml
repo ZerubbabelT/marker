@@ -1,0 +1,36 @@
+[package]
+name = "marker"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anyhow = "1"
+# Text layout; GPUI shapes text with it on Linux, so the canvas and its layout agree.
+cosmic-text = "0.19"
+axum = { version = "0.8.9", features = ["ws"] }
+gpui-kit = "=0.9.0"
+futures-util = "0.3.34"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+# Already built for GPUI; rasterizes inserted SVGs.
+resvg = { version = "0.46", default-features = false, features = ["text"] }
+serde_json = "1.0.154"
+taffy = "0.15"
+tokio = { version = "1.54.1", features = ["full"] }
+
+# gpui-kit's own `test-support` feature drags in an optional backend whose pins conflict; enable it on the layers directly.
+[target.'cfg(target_os = "linux")'.dependencies]
+# The Wayland backend, vendored (see [patch.crates-io]); marker calls its UI zoom.
+gpui-pre-linux = "=0.3.11"
+
+[dev-dependencies]
+gpui-pre = { version = "=0.3.11", features = ["test-support"] }
+gpui-pre-platform = { version = "=0.3.11", features = ["test-support"] }
+gpui-base = { version = "=0.9.0", features = ["test-support"] }
+gpui-component = { version = "=0.9.0", features = ["test-support"] }
+
+# Patched copies: the Wayland backend shows marker's own arrow (app::cursor), and gpui / gpui-component
+# carry small UI fixes (inputs without focus rings, etc.).
+[patch.crates-io]
+gpui-pre-linux = { path = "vendor/gpui-pre-linux" }
+gpui-component = { path = "vendor/gpui-component" }
+gpui-pre = { path = "vendor/gpui-pre" }

@@ -1,0 +1,740 @@
+//! Tailwind both ways: node styles → classes (Copy as React + Tailwind) and classes → styles (pasting HTML).
+//! Scale values where the style matches one exactly, arbitrary values (`w-[1440px]`) otherwise.
+use crate::{canvas, doc};
+use serde_json::{Map, Value, json};
+
+const SPACING: &[f32] = &[
+    0.0, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 3.5, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 11.0, 12.0, 14.0,
+    16.0, 20.0, 24.0, 28.0, 32.0, 36.0, 40.0, 44.0, 48.0, 52.0, 56.0, 60.0, 64.0, 72.0, 80.0, 96.0,
+];
+const TEXT: &[(&str, f32)] = &[
+    ("xs", 12.0),
+    ("sm", 14.0),
+    ("base", 16.0),
+    ("lg", 18.0),
+    ("xl", 20.0),
+    ("2xl", 24.0),
+    ("3xl", 30.0),
+    ("4xl", 36.0),
+    ("5xl", 48.0),
+    ("6xl", 60.0),
+    ("7xl", 72.0),
+    ("8xl", 96.0),
+    ("9xl", 128.0),
+];
+const WEIGHT: &[(&str, u32)] = &[
+    ("thin", 100),
+    ("extralight", 200),
+    ("light", 300),
+    ("normal", 400),
+    ("medium", 500),
+    ("semibold", 600),
+    ("bold", 700),
+    ("extrabold", 800),
+    ("black", 900),
+];
+const ROUNDED: &[(&str, f32)] = &[
+    ("rounded-none", 0.0),
+    ("rounded-sm", 2.0),
+    ("rounded", 4.0),
+    ("rounded-md", 6.0),
+    ("rounded-lg", 8.0),
+    ("rounded-xl", 12.0),
+    ("rounded-2xl", 16.0),
+    ("rounded-3xl", 24.0),
+    ("rounded-full", 9999.0),
+];
+const ALIGN: &[(&str, &str)] = &[
+    ("start", "flex-start"),
+    ("center", "center"),
+    ("end", "flex-end"),
+    ("stretch", "stretch"),
+    ("baseline", "baseline"),
+];
+const JUSTIFY: &[(&str, &str)] = &[
+    ("start", "flex-start"),
+    ("center", "center"),
+    ("end", "flex-end"),
+    ("between", "space-between"),
+    ("around", "space-around"),
+    ("evenly", "space-evenly"),
+];
+/// Tailwind's default palette, shades 50–950 (a subset of hues).
+const SHADES: &[u32] = &[50, 100, 200, 300, 400, 500, 600, 700, 800, 900, 950];
+const PALETTE: &[(&str, [&str; 11])] = &[
+    (
+        "slate",
+        [
+            "f8fafc", "f1f5f9", "e2e8f0", "cbd5e1", "94a3b8", "64748b", "475569", "334155",
+            "1e293b", "0f172a", "020617",
+        ],
+    ),
+    (
+        "gray",
+        [
+            "f9fafb", "f3f4f6", "e5e7eb", "d1d5db", "9ca3af", "6b7280", "4b5563", "374151",
+            "1f2937", "111827", "030712",
+        ],
+    ),
+    (
+        "zinc",
+        [
+            "fafafa", "f4f4f5", "e4e4e7", "d4d4d8", "a1a1aa", "71717a", "52525b", "3f3f46",
+            "27272a", "18181b", "09090b",
+        ],
+    ),
+    (
+        "neutral",
+        [
+            "fafafa", "f5f5f5", "e5e5e5", "d4d4d4", "a3a3a3", "737373", "525252", "404040",
+            "262626", "171717", "0a0a0a",
+        ],
+    ),
+    (
+        "red",
+        [
+            "fef2f2", "fee2e2", "fecaca", "fca5a5", "f87171", "ef4444", "dc2626", "b91c1c",
+            "991b1b", "7f1d1d", "450a0a",
+        ],
+    ),
+    (
+        "orange",
+        [
+            "fff7ed", "ffedd5", "fed7aa", "fdba74", "fb923c", "f97316", "ea580c", "c2410c",
+            "9a3412", "7c2d12", "431407",
+        ],
+    ),
+    (
+        "amber",
+        [
+            "fffbeb", "fef3c7", "fde68a", "fcd34d", "fbbf24", "f59e0b", "d97706", "b45309",
+            "92400e", "78350f", "451a03",
+        ],
+    ),
+    (
+        "yellow",
+        [
+            "fefce8", "fef9c3", "fef08a", "fde047", "facc15", "eab308", "ca8a04", "a16207",
+            "854d0e", "713f12", "422006",
+        ],
+    ),
+    (
+        "green",
+        [
+            "f0fdf4", "dcfce7", "bbf7d0", "86efac", "4ade80", "22c55e", "16a34a", "15803d",
+            "166534", "14532d", "052e16",
+        ],
+    ),
+    (
+        "emerald",
+        [
+            "ecfdf5", "d1fae5", "a7f3d0", "6ee7b7", "34d399", "10b981", "059669", "047857",
+            "065f46", "064e3b", "022c22",
+        ],
+    ),
+    (
+        "teal",
+        [
+            "f0fdfa", "ccfbf1", "99f6e4", "5eead4", "2dd4bf", "14b8a6", "0d9488", "0f766e",
+            "115e59", "134e4a", "042f2e",
+        ],
+    ),
+    (
+        "sky",
+        [
+            "f0f9ff", "e0f2fe", "bae6fd", "7dd3fc", "38bdf8", "0ea5e9", "0284c7", "0369a1",
+            "075985", "0c4a6e", "082f49",
+        ],
+    ),
+    (
+        "blue",
+        [
+            "eff6ff", "dbeafe", "bfdbfe", "93c5fd", "60a5fa", "3b82f6", "2563eb", "1d4ed8",
+            "1e40af", "1e3a8a", "172554",
+        ],
+    ),
+    (
+        "indigo",
+        [
+            "eef2ff", "e0e7ff", "c7d2fe", "a5b4fc", "818cf8", "6366f1", "4f46e5", "4338ca",
+            "3730a3", "312e81", "1e1b4b",
+        ],
+    ),
+    (
+        "violet",
+        [
+            "f5f3ff", "ede9fe", "ddd6fe", "c4b5fd", "a78bfa", "8b5cf6", "7c3aed", "6d28d9",
+            "5b21b6", "4c1d95", "2e1065",
+        ],
+    ),
+    (
+        "purple",
+        [
+            "faf5ff", "f3e8ff", "e9d5ff", "d8b4fe", "c084fc", "a855f7", "9333ea", "7e22ce",
+            "6b21a8", "581c87", "3b0764",
+        ],
+    ),
+    (
+        "pink",
+        [
+            "fdf2f8", "fce7f3", "fbcfe8", "f9a8d4", "f472b6", "ec4899", "db2777", "be185d",
+            "9d174d", "831843", "500724",
+        ],
+    ),
+    (
+        "rose",
+        [
+            "fff1f2", "ffe4e6", "fecdd3", "fda4af", "fb7185", "f43f5e", "e11d48", "be123c",
+            "9f1239", "881337", "4c0519",
+        ],
+    ),
+];
+
+fn fmt(v: f32) -> String {
+    let s = format!("{v:.3}");
+    s.trim_end_matches('0').trim_end_matches('.').to_string()
+}
+
+/// `[value]` with spaces as underscores, Tailwind's arbitrary-value syntax.
+fn arb(v: &str) -> String {
+    format!("[{}]", v.trim().replace(' ', "_"))
+}
+
+/// A spacing length: the scale step when there is one, else `[Npx]`.
+fn space(px: f32) -> String {
+    SPACING
+        .iter()
+        .find(|s| *s * 4.0 == px)
+        .map_or_else(|| arb(&format!("{}px", fmt(px))), |s| fmt(*s))
+}
+
+fn len(v: &Value) -> String {
+    match v {
+        Value::String(s) if s.trim() == "100%" => "full".into(),
+        Value::String(s) if s.trim() == "fit-content" => "fit".into(),
+        Value::String(s) if canvas::num(v).is_none() => arb(s),
+        _ => space(canvas::num(v).unwrap_or(0.0)),
+    }
+}
+
+fn color(c: &str) -> String {
+    let lower = c.trim().to_ascii_lowercase();
+    match lower.as_str() {
+        "#ffffff" | "#fff" | "white" => return "white".into(),
+        "#000000" | "#000" | "black" => return "black".into(),
+        "transparent" => return "transparent".into(),
+        _ => {}
+    }
+    for (hue, hexes) in PALETTE {
+        if let Some(i) = hexes.iter().position(|h| lower == format!("#{h}")) {
+            return format!("{hue}-{}", SHADES[i]);
+        }
+    }
+    arb(c)
+}
+
+/// Tailwind classes for `s`, plus whatever has no class (left as inline style). `root` drops the artboard's position.
+pub fn classes(s: &Map<String, Value>, root: bool) -> (Vec<String>, Map<String, Value>) {
+    let mut out = vec![];
+    let mut rest = Map::new();
+    let str_of = |k: &str| s.get(k).and_then(|v| v.as_str()).unwrap_or("");
+    let absolute = str_of("position") == "absolute";
+    if absolute && !root {
+        out.push("absolute".into());
+    }
+    for (k, v) in doc::sorted(s) {
+        let sv = v.as_str().unwrap_or("");
+        let n = canvas::num(v);
+        let c: Option<String> = match k.as_str() {
+            "display" if sv == "flex" => Some("flex".into()),
+            "display" if sv == "none" => Some("hidden".into()),
+            "flexDirection" => Some(
+                match sv {
+                    "column" => "flex-col",
+                    "row-reverse" => "flex-row-reverse",
+                    "column-reverse" => "flex-col-reverse",
+                    _ => "flex-row",
+                }
+                .into(),
+            ),
+            "flexWrap" if sv == "wrap" => Some("flex-wrap".into()),
+            "alignItems" => ALIGN
+                .iter()
+                .find(|a| a.1 == sv)
+                .map(|a| format!("items-{}", a.0)),
+            "alignSelf" => ALIGN
+                .iter()
+                .find(|a| a.1 == sv)
+                .map(|a| format!("self-{}", a.0)),
+            "justifyContent" => JUSTIFY
+                .iter()
+                .find(|a| a.1 == sv)
+                .map(|a| format!("justify-{}", a.0)),
+            "gap" => n.map(|n| format!("gap-{}", space(n))),
+            "rowGap" => n.map(|n| format!("gap-y-{}", space(n))),
+            "columnGap" => n.map(|n| format!("gap-x-{}", space(n))),
+            "padding" | "paddingTop" | "paddingRight" | "paddingBottom" | "paddingLeft" => {
+                Some(String::new())
+            }
+            "width" => Some(format!("w-{}", len(v))),
+            "height" => Some(format!("h-{}", len(v))),
+            "minWidth" => Some(format!("min-w-{}", len(v))),
+            "maxWidth" => Some(format!("max-w-{}", len(v))),
+            "left" | "top" | "position" if root => Some(String::new()),
+            "position" => Some(String::new()),
+            "left" | "top" | "right" | "bottom" if absolute => Some(format!("{k}-{}", len(v))),
+            "background" | "backgroundColor"
+                if !sv.contains("gradient(") && !sv.contains("url(") =>
+            {
+                Some(format!("bg-{}", color(sv)))
+            }
+            "background" | "backgroundImage" => Some(format!("bg-{}", arb(sv))),
+            "backgroundSize" => Some(match sv {
+                "cover" => "bg-cover".into(),
+                "contain" => "bg-contain".into(),
+                _ => format!("bg-{}", arb(sv)),
+            }),
+            "backgroundPosition" if sv == "center" => Some("bg-center".into()),
+            "color" => Some(format!("text-{}", color(sv))),
+            "fontSize" => n.map(|n| {
+                TEXT.iter().find(|t| t.1 == n).map_or_else(
+                    || format!("text-{}", arb(&format!("{}px", fmt(n)))),
+                    |t| format!("text-{}", t.0),
+                )
+            }),
+            "fontWeight" => Some(canvas::weight(s))
+                .and_then(|w| WEIGHT.iter().find(|x| x.1 == w))
+                .map(|w| format!("font-{}", w.0)),
+            "lineHeight" => Some(format!(
+                "leading-{}",
+                arb(&n.filter(|_| v.is_number()).map_or(sv.to_string(), fmt))
+            )),
+            "letterSpacing" => Some(format!(
+                "tracking-{}",
+                arb(&if v.is_number() {
+                    format!("{}px", fmt(n.unwrap_or(0.0)))
+                } else {
+                    sv.to_string()
+                })
+            )),
+            "textAlign" => Some(format!("text-{sv}")),
+            "borderRadius" => n.map(|n| {
+                ROUNDED.iter().find(|r| r.1 == n).map_or_else(
+                    || format!("rounded-{}", arb(&format!("{}px", fmt(n)))),
+                    |r| r.0.to_string(),
+                )
+            }),
+            "opacity" => n.map(|n| format!("opacity-{}", arb(&fmt(n)))),
+            "overflow" => Some(format!("overflow-{sv}")),
+            "flexGrow" => n.map(|n| {
+                if n == 1.0 {
+                    "grow".into()
+                } else {
+                    format!("grow-{}", arb(&fmt(n)))
+                }
+            }),
+            "flexShrink" => n.map(|n| {
+                if n == 0.0 {
+                    "shrink-0".into()
+                } else {
+                    format!("shrink-{}", arb(&fmt(n)))
+                }
+            }),
+            "mixBlendMode" => Some(format!("mix-blend-{sv}")),
+            "boxShadow" => Some(format!("shadow-{}", arb(sv))),
+            "border" | "outline" => {
+                let (w, c) = canvas::border(sv);
+                let base = if w == 1.0 {
+                    k.clone()
+                } else {
+                    format!("{k}-{}", arb(&format!("{}px", fmt(w))))
+                };
+                Some(format!("{base} {k}-{}", color(&c)))
+            }
+            _ => None,
+        };
+        match c {
+            Some(c) if c.is_empty() => {}
+            Some(c) => out.extend(c.split(' ').map(String::from)),
+            None => {
+                rest.insert(k.clone(), v.clone());
+            }
+        }
+    }
+    // Padding as the fewest classes that say it.
+    if [
+        "padding",
+        "paddingTop",
+        "paddingRight",
+        "paddingBottom",
+        "paddingLeft",
+    ]
+    .iter()
+    .any(|k| s.contains_key(*k))
+    {
+        let [t, r, b, l] = canvas::padding(s);
+        if t == r && r == b && b == l {
+            out.push(format!("p-{}", space(t)));
+        } else if t == b && l == r {
+            out.push(format!("px-{}", space(l)));
+            out.push(format!("py-{}", space(t)));
+        } else {
+            for (p, v) in [("pt", t), ("pr", r), ("pb", b), ("pl", l)] {
+                out.push(format!("{p}-{}", space(v)));
+            }
+        }
+    }
+    (out, rest)
+}
+
+/// A node subtree as a React component with Tailwind classes.
+pub fn to_react(d: &Value, id: &str) -> String {
+    let label = d["nodes"][id]["label"].as_str().unwrap_or("Design");
+    let mut name: String = label
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(|w| w[..1].to_uppercase() + &w[1..])
+        .collect();
+    if !name.starts_with(|c: char| c.is_ascii_alphabetic()) {
+        name = format!("Design{name}");
+    }
+    format!(
+        "export default function {name}() {{\n  return (\n{}\n  );\n}}\n",
+        jsx(d, id, 2, true)
+    )
+}
+
+fn jsx(d: &Value, id: &str, depth: usize, root: bool) -> String {
+    let n = &d["nodes"][id];
+    let pad = "  ".repeat(depth);
+    let (cls, rest) = classes(n["styles"].as_object().unwrap_or(&Map::new()), root);
+    let mut attrs = String::new();
+    if !cls.is_empty() {
+        attrs += &format!(" className=\"{}\"", cls.join(" "));
+    }
+    if !rest.is_empty() {
+        let style: Vec<String> = rest.iter().map(|(k, v)| format!("{k}: {v}")).collect();
+        attrs += &format!(" style={{{{ {} }}}}", style.join(", "));
+    }
+    let tag = if n["textValue"].is_string() {
+        "p"
+    } else {
+        "div"
+    };
+    let inner: Vec<String> = match n["textValue"].as_str() {
+        Some(t) if t.chars().any(|c| "{}<>".contains(c)) => {
+            vec![format!("{pad}  {{{}}}", json!(t))]
+        }
+        Some(t) => vec![format!("{pad}  {t}")],
+        None => doc::children(d, id)
+            .iter()
+            .map(|c| jsx(d, c, depth + 1, false))
+            .collect(),
+    };
+    if inner.is_empty() {
+        format!("{pad}<{tag}{attrs} />")
+    } else {
+        format!("{pad}<{tag}{attrs}>\n{}\n{pad}</{tag}>", inner.join("\n"))
+    }
+}
+
+/// Styles for a `class` attribute. Unknown classes are ignored.
+pub fn styles(class: &str) -> Map<String, Value> {
+    let mut s = Map::new();
+    let mut pad = [None::<f32>; 4]; // t r b l
+    let px = |v: &str| -> Option<Value> {
+        if let Some(a) = v.strip_prefix('[').and_then(|a| a.strip_suffix(']')) {
+            let a = a.replace('_', " ");
+            return Some(
+                a.strip_suffix("px")
+                    .and_then(|n| n.parse::<f64>().ok())
+                    .map_or(json!(a), |n| json!(n)),
+            );
+        }
+        match v {
+            "full" => Some(json!("100%")),
+            "fit" => Some(json!("fit-content")),
+            "px" => Some(json!(1.0)),
+            _ => v
+                .parse::<f32>()
+                .ok()
+                .filter(|n| SPACING.contains(n))
+                .map(|n| json!(n * 4.0)),
+        }
+    };
+    let col = |v: &str| -> Option<Value> {
+        if let Some(a) = v.strip_prefix('[').and_then(|a| a.strip_suffix(']')) {
+            return Some(json!(a.replace('_', " ")));
+        }
+        match v {
+            "white" => return Some(json!("#FFFFFF")),
+            "black" => return Some(json!("#000000")),
+            "transparent" => return Some(json!("transparent")),
+            _ => {}
+        }
+        let (hue, shade) = v.rsplit_once('-')?;
+        let i = SHADES.iter().position(|s| s.to_string() == shade)?;
+        PALETTE
+            .iter()
+            .find(|p| p.0 == hue)
+            .map(|p| json!(format!("#{}", p.1[i].to_uppercase())))
+    };
+    for c in class.split_whitespace() {
+        // Responsive / state variants don't apply to a static design.
+        if c.contains(':') {
+            continue;
+        }
+        let mut set = |k: &str, v: Value| {
+            s.insert(k.into(), v);
+        };
+        match c {
+            "flex" => set("display", json!("flex")),
+            "hidden" => set("display", json!("none")),
+            "flex-col" => set("flexDirection", json!("column")),
+            "flex-row" => set("flexDirection", json!("row")),
+            "flex-col-reverse" => set("flexDirection", json!("column-reverse")),
+            "flex-row-reverse" => set("flexDirection", json!("row-reverse")),
+            "flex-wrap" => set("flexWrap", json!("wrap")),
+            "grow" | "flex-1" => set("flexGrow", json!(1)),
+            "shrink-0" => set("flexShrink", json!(0)),
+            "absolute" | "relative" => set("position", json!(c)),
+            "bg-cover" => set("backgroundSize", json!("cover")),
+            "bg-contain" => set("backgroundSize", json!("contain")),
+            "bg-center" => set("backgroundPosition", json!("center")),
+            "border" | "outline" => {
+                let cur = s
+                    .get(c)
+                    .and_then(|v| v.as_str())
+                    .map(canvas::border)
+                    .map_or("#E5E7EB".into(), |b| b.1);
+                s.insert(c.into(), json!(format!("1px solid {cur}")));
+            }
+            "text-left" | "text-center" | "text-right" => set("textAlign", json!(&c[5..])),
+            "rounded" | "rounded-none" | "rounded-sm" | "rounded-md" | "rounded-lg"
+            | "rounded-xl" | "rounded-2xl" | "rounded-3xl" | "rounded-full" => set(
+                "borderRadius",
+                json!(ROUNDED.iter().find(|r| r.0 == c).unwrap().1),
+            ),
+            _ => {
+                let Some((prefix, v)) = c.split_once('-') else {
+                    continue;
+                };
+                // Two-part prefixes first.
+                let (prefix, v) = match (prefix, v.split_once('-')) {
+                    ("gap" | "min" | "max" | "mix", Some((p2, rest)))
+                        if matches!(p2, "x" | "y" | "w" | "h" | "blend") =>
+                    {
+                        (format!("{prefix}-{p2}"), rest)
+                    }
+                    _ => (prefix.to_string(), v),
+                };
+                match prefix.as_str() {
+                    "items" => ALIGN
+                        .iter()
+                        .find(|a| a.0 == v)
+                        .into_iter()
+                        .for_each(|a| set("alignItems", json!(a.1))),
+                    "self" => ALIGN
+                        .iter()
+                        .find(|a| a.0 == v)
+                        .into_iter()
+                        .for_each(|a| set("alignSelf", json!(a.1))),
+                    "justify" => JUSTIFY
+                        .iter()
+                        .find(|a| a.0 == v)
+                        .into_iter()
+                        .for_each(|a| set("justifyContent", json!(a.1))),
+                    "gap" => px(v).into_iter().for_each(|x| set("gap", x)),
+                    "gap-x" => px(v).into_iter().for_each(|x| set("columnGap", x)),
+                    "gap-y" => px(v).into_iter().for_each(|x| set("rowGap", x)),
+                    "w" => px(v).into_iter().for_each(|x| set("width", x)),
+                    "h" => px(v).into_iter().for_each(|x| set("height", x)),
+                    "min-w" => px(v).into_iter().for_each(|x| set("minWidth", x)),
+                    "max-w" => px(v).into_iter().for_each(|x| set("maxWidth", x)),
+                    "left" | "top" | "right" | "bottom" => {
+                        px(v).into_iter().for_each(|x| set(&prefix, x))
+                    }
+                    "p" | "px" | "py" | "pt" | "pr" | "pb" | "pl" => {
+                        if let Some(n) = px(v).and_then(|x| x.as_f64()) {
+                            let n = Some(n as f32);
+                            let sides: &[usize] = match prefix.as_str() {
+                                "p" => &[0, 1, 2, 3],
+                                "px" => &[1, 3],
+                                "py" => &[0, 2],
+                                "pt" => &[0],
+                                "pr" => &[1],
+                                "pb" => &[2],
+                                _ => &[3],
+                            };
+                            for &i in sides {
+                                pad[i] = n;
+                            }
+                        }
+                    }
+                    "bg" => {
+                        if let Some(a) = v.strip_prefix('[').and_then(|a| a.strip_suffix(']')) {
+                            let a = a.replace('_', " ");
+                            let k = if a.contains("gradient(") || a.starts_with("url(") {
+                                "backgroundImage"
+                            } else {
+                                "background"
+                            };
+                            set(k, json!(a));
+                        } else if let Some(x) = col(v) {
+                            set("background", x);
+                        }
+                    }
+                    "text" => {
+                        if let Some(t) = TEXT.iter().find(|t| t.0 == v) {
+                            set("fontSize", json!(t.1));
+                        } else if let Some(n) = v
+                            .strip_prefix('[')
+                            .and_then(|a| a.strip_suffix("px]"))
+                            .and_then(|n| n.parse::<f64>().ok())
+                        {
+                            set("fontSize", json!(n));
+                        } else if let Some(x) = col(v) {
+                            set("color", x);
+                        }
+                    }
+                    "font" => WEIGHT
+                        .iter()
+                        .find(|w| w.0 == v)
+                        .into_iter()
+                        .for_each(|w| set("fontWeight", json!(w.1))),
+                    "leading" => {
+                        let a = v
+                            .trim_start_matches('[')
+                            .trim_end_matches(']')
+                            .replace('_', " ");
+                        set(
+                            "lineHeight",
+                            a.parse::<f64>().map_or(json!(a), |n| json!(n)),
+                        );
+                    }
+                    "tracking" => set(
+                        "letterSpacing",
+                        json!(v.trim_start_matches('[').trim_end_matches(']')),
+                    ),
+                    "rounded" => px(v).into_iter().for_each(|x| set("borderRadius", x)),
+                    "opacity" => {
+                        let a = v.trim_start_matches('[').trim_end_matches(']');
+                        let n = a
+                            .parse::<f64>()
+                            .map(|n| if n > 1.0 { n / 100.0 } else { n });
+                        n.into_iter().for_each(|n| set("opacity", json!(n)));
+                    }
+                    "overflow" => set("overflow", json!(v)),
+                    "shadow" => set(
+                        "boxShadow",
+                        json!(
+                            v.trim_start_matches('[')
+                                .trim_end_matches(']')
+                                .replace('_', " ")
+                        ),
+                    ),
+                    "mix-blend" => set("mixBlendMode", json!(v)),
+                    "border" | "outline" => {
+                        let k = prefix.as_str();
+                        let (w, c) = s
+                            .get(k)
+                            .and_then(|v| v.as_str())
+                            .map(canvas::border)
+                            .unwrap_or((1.0, "#E5E7EB".into()));
+                        if let Some(n) = v
+                            .strip_prefix('[')
+                            .and_then(|a| a.strip_suffix("px]"))
+                            .and_then(|n| n.parse::<f32>().ok())
+                            .or(v.parse().ok())
+                        {
+                            s.insert(k.into(), json!(format!("{}px solid {c}", fmt(n))));
+                        } else if let Some(x) = col(v).and_then(|x| x.as_str().map(String::from)) {
+                            s.insert(k.into(), json!(format!("{}px solid {x}", fmt(w))));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    if pad.iter().any(|p| p.is_some()) {
+        let [t, r, b, l] = pad.map(|p| p.unwrap_or(0.0));
+        s.insert(
+            "padding".into(),
+            json!(format!(
+                "{}px {}px {}px {}px",
+                fmt(t),
+                fmt(r),
+                fmt(b),
+                fmt(l)
+            )),
+        );
+    }
+    s
+}
+
+/// Styles for pasted markup: Tailwind classes, then inline `style` on top.
+pub fn attrs_styles(attrs: &[(String, String)]) -> Map<String, Value> {
+    let mut s = attrs
+        .iter()
+        .find(|(k, _)| k == "class" || k == "classname")
+        .map(|(_, v)| styles(v))
+        .unwrap_or_default();
+    s.extend(crate::html::inline_styles(attrs));
+    s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn styles_to_classes_and_back() {
+        let s = json!({ "display": "flex", "flexDirection": "column", "alignItems": "center", "justifyContent": "space-between",
+            "gap": 20, "padding": "8px 16px", "width": 1440, "height": "100%", "background": "#1D4ED8", "color": "#FFFFFF",
+            "fontSize": 24, "fontWeight": 700, "borderRadius": 17, "border": "2px solid #EF4444", "opacity": 0.5,
+            "boxShadow": "0px 4px 16px 0px #00000040", "letterSpacing": "-0.02em", "lineHeight": 1.5, "zIndex": 3 });
+        let s = s.as_object().unwrap();
+        let (cls, rest) = classes(s, false);
+        assert_eq!(
+            cls.join(" "),
+            "items-center bg-blue-700 border-[2px] border-red-500 rounded-[17px] shadow-[0px_4px_16px_0px_#00000040] text-white flex flex-col \
+            text-2xl font-bold gap-5 h-full justify-between tracking-[-0.02em] leading-[1.5] opacity-[0.5] w-[1440px] px-4 py-2"
+        );
+        assert_eq!(
+            rest,
+            *json!({ "zIndex": 3 }).as_object().unwrap(),
+            "no class for it: stays inline"
+        );
+        let back = styles(&cls.join(" "));
+        for (k, v) in s.iter().filter(|(k, _)| *k != "zIndex") {
+            let want = match k.as_str() {
+                "padding" => json!("8px 16px 8px 16px"),
+                "background" | "color" => json!(v.as_str().unwrap().to_uppercase()),
+                _ => v.clone(),
+            };
+            let got = &back[k];
+            assert!(
+                got == &want
+                    || canvas::num(got) == canvas::num(&want) && canvas::num(got).is_some(),
+                "{k}: {got} != {want}"
+            );
+        }
+        assert_eq!(
+            styles("md:flex hover:bg-red-500 bg-[linear-gradient(90deg,_#000,_#fff)]")["backgroundImage"],
+            "linear-gradient(90deg, #000, #fff)"
+        );
+    }
+
+    #[test]
+    fn react_component() {
+        let d = doc::welcome_file("w");
+        let r = to_react(&d, "headline");
+        assert!(r.starts_with("export default function Headline() {\n  return (\n    <div className=\"items-end flex flex-row gap-2.5 w-full\">"), "{r}");
+        assert!(r.contains("<p className=\"text-neutral-950 text-[190px] font-black tracking-[-0.055em] leading-[1]\">"), "{r}");
+        assert!(
+            r.contains("<div className=\"bg-blue-700 rounded-[17px] h-[34px] w-[34px]\" />"),
+            "{r}"
+        );
+    }
+}

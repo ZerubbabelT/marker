@@ -1,0 +1,299 @@
+//! Draws the canvas's shapes (`crate::draw`, the same list MCP screenshots rasterize) with GPUI:
+//! quads, shadows, images, paths, and text shaped by GPUI at the positions the layout gave it.
+use crate::draw::{CornerRadius, Image, Shape, Stroke, StrokeKind, stroke_rect};
+use crate::geom::{Color32, Pos2, Rect, vec2};
+use crate::text::Galley;
+use gpui_kit::{
+    App, BorderStyle, Bounds, BoxShadow, Corners, Edges, Font, FontWeight, Hsla, PaintQuad,
+    PathBuilder, Pixels, RenderImage, Rgba, SharedString, TextAlign, TextRun, Window, point, px,
+    size,
+};
+use std::{cell::RefCell, collections::HashMap, sync::Arc};
+
+/// GPU copies of the images shapes show, by image key.
+#[derive(Default)]
+pub struct Images(RefCell<HashMap<String, Arc<RenderImage>>>);
+
+impl Images {
+    fn get(&self, img: &Image) -> Arc<RenderImage> {
+        self.0
+            .borrow_mut()
+            .entry(img.key.clone())
+            .or_insert_with(|| Arc::new(render_image(&img.rgba)))
+            .clone()
+    }
+
+    pub fn paint(&self, shapes: Vec<(Rect, Shape)>, window: &mut Window, cx: &mut App) {
+        for (clip, shape) in shapes {
+            window.with_content_mask(
+                Some(gpui_kit::ContentMask {
+                    bounds: bounds(
+                        clip.intersect(Rect::from_min_size(Pos2::new(-1e6, -1e6), vec2(2e6, 2e6))),
+                    ),
+                }),
+                |window| self.shape(shape, window, cx),
+            );
+        }
+    }
+
+    fn shape(&self, shape: Shape, window: &mut Window, cx: &mut App) {
+        match shape {
+            Shape::Vec(v) => v.into_iter().for_each(|s| self.shape(s, window, cx)),
+            Shape::Rect {
+                rect,
+                radius,
+                fill,
+                stroke,
+                kind,
+            } => rect_shape(rect, radius, fill, stroke, kind, window),
+            Shape::Shadow {
+                rect,
+                radius,
+                blur,
+                color: c,
+            } => window.paint_drop_shadows(
+                bounds(rect),
+                corners(radius),
+                &[BoxShadow {
+                    color: color(c),
+                    offset: point(px(0.), px(0.)),
+                    blur_radius: px(blur / 2.0),
+                    spread_radius: px(0.),
+                    inset: false,
+                }],
+            ),
+            Shape::Image {
+                rect,
+                uv,
+                radius,
+                image,
+                opacity: _,
+            } => {
+                // The visible part of the image is `uv`; stretch the whole image so that part lands on `rect`.
+                let full = vec2(rect.width() / uv.width(), rect.height() / uv.height());
+                let min = rect.min - vec2(uv.min.x * full.x, uv.min.y * full.y);
+                let image_bounds = bounds(Rect::from_min_size(min, full));
+                let _ = window.paint_image(
+                    bounds(rect),
+                    image_bounds,
+                    corners(radius),
+                    self.get(&image),
+                    0,
+                    false,
+                );
+            }
+            Shape::Circle {
+                center,
+                radius,
+                fill,
+                stroke,
+            } => window.paint_quad(PaintQuad {
+                bounds: bounds(Rect::from_center_size(center, vec2(radius, radius) * 2.0)),
+                corner_radii: Corners::all(px(radius)),
+                background: color(fill).into(),
+                border_widths: Edges::all(px(stroke.width)),
+                border_color: color(stroke.color),
+                border_style: BorderStyle::Solid,
+            }),
+            Shape::Path {
+                points,
+                closed,
+                fill,
+                stroke,
+            } => {
+                if closed && fill.a() > 0 && points.len() > 2 {
+                    let mut b = PathBuilder::fill();
+                    polyline(&mut b, &points, true);
+                    if let Ok(path) = b.build() {
+                        window.paint_path(path, color(fill));
+                    }
+                }
+                stroke_path(&points, closed, stroke, window);
+            }
+            Shape::Text { pos, galley, angle } => text(pos, &galley, angle, window, cx),
+        }
+    }
+}
+
+fn corners(r: CornerRadius) -> Corners<Pixels> {
+    Corners {
+        top_left: px(r.nw),
+        top_right: px(r.ne),
+        bottom_right: px(r.se),
+        bottom_left: px(r.sw),
+    }
+}
+
+/// A rect with its fill on `rect` and its border on the side `kind` says.
+fn rect_shape(
+    rect: Rect,
+    radius: CornerRadius,
+    fill: Color32,
+    stroke: Stroke,
+    kind: StrokeKind,
+    window: &mut Window,
+) {
+    let w = if stroke.color.a() > 0 {
+        stroke.width
+    } else {
+        0.0
+    };
+    // GPUI borders sit inside the quad, so the quad is the border's outer edge.
+    let outer = stroke_rect(rect, w, kind).expand(w / 2.0);
+    let grow = (outer.width() - rect.width()) / 2.0;
+    if fill.a() > 0 && (outer != rect || w == 0.0) {
+        window.paint_quad(PaintQuad {
+            bounds: bounds(rect),
+            corner_radii: corners(radius),
+            background: color(fill).into(),
+            border_widths: Edges::default(),
+            border_color: gpui_kit::transparent_black(),
+            border_style: BorderStyle::Solid,
+        });
+        if w == 0.0 {
+            return;
+        }
+    }
+    let r = |v: f32| px((v + grow).max(0.0));
+    window.paint_quad(PaintQuad {
+        bounds: bounds(outer),
+        corner_radii: Corners {
+            top_left: r(radius.nw),
+            top_right: r(radius.ne),
+            bottom_right: r(radius.se),
+            bottom_left: r(radius.sw),
+        },
+        background: if outer == rect {
+            color(fill)
+        } else {
+            gpui_kit::transparent_black()
+        }
+        .into(),
+        border_widths: Edges::all(px(w)),
+        border_color: color(stroke.color),
+        border_style: BorderStyle::Solid,
+    });
+}
+
+fn polyline(b: &mut PathBuilder, points: &[Pos2], closed: bool) {
+    for (i, p) in points.iter().enumerate() {
+        let p = point(px(p.x), px(p.y));
+        if i == 0 { b.move_to(p) } else { b.line_to(p) }
+    }
+    if closed {
+        b.close();
+    }
+}
+
+fn stroke_path(points: &[Pos2], closed: bool, s: Stroke, window: &mut Window) {
+    if s.width <= 0.0 || s.color.a() == 0 || points.len() < 2 {
+        return;
+    }
+    let mut b = PathBuilder::stroke(px(s.width));
+    polyline(&mut b, points, closed);
+    if let Ok(path) = b.build() {
+        window.paint_path(path, color(s.color));
+    }
+}
+
+/// Text: the layout decided the line breaks and every glyph's position, GPUI shapes and rasterizes it.
+/// Rows are shaped whole unless the text is letter-spaced; then each glyph goes where the layout put it.
+fn text(pos: Pos2, g: &Galley, angle: f32, window: &mut Window, cx: &mut App) {
+    if angle != 0.0 {
+        // Rotated canvas text turns about `pos`.
+        let k = window.scale_factor();
+        let (sin, cos) = angle.sin_cos();
+        let (x, y) = (pos.x * k, pos.y * k);
+        let m = gpui_kit::TransformationMatrix {
+            rotation_scale: [[cos, -sin], [sin, cos]],
+            translation: [x - (cos * x - sin * y), y - (sin * x + cos * y)],
+        };
+        return window.with_glyph_transform(m, |window| upright_text(pos, g, window, cx));
+    }
+    upright_text(pos, g, window, cx)
+}
+
+fn upright_text(pos: Pos2, g: &Galley, window: &mut Window, cx: &mut App) {
+    let font = Font {
+        weight: FontWeight(g.font.family.weight() as f32),
+        ..gpui_kit::font(g.font.family.name())
+    };
+    let c = color(g.color);
+    let spaced = g.letter_spacing != 0.0;
+    let ts = window.text_system().clone();
+    for row in &g.rows {
+        let Some(first) = row.glyphs.first() else {
+            continue;
+        };
+        let baseline = pos.y + row.baseline;
+        let pieces: Vec<(String, f32)> = if spaced {
+            row.glyphs
+                .iter()
+                .map(|gl| (gl.chr.to_string(), pos.x + row.x + gl.x))
+                .collect()
+        } else {
+            vec![(row.text(), pos.x + row.x + first.x)]
+        };
+        for (s, x) in pieces {
+            if s.trim().is_empty() {
+                continue;
+            }
+            let run = TextRun {
+                len: s.len(),
+                font: font.clone(),
+                color: c,
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            let line = ts.shape_line(SharedString::from(s), px(g.font.size), &[run], None);
+            let h = line.ascent + line.descent;
+            let _ = line.paint(
+                point(px(x), px(baseline) - line.ascent),
+                h,
+                TextAlign::Left,
+                None,
+                window,
+                cx,
+            );
+        }
+    }
+}
+
+pub fn color(c: Color32) -> Hsla {
+    let [r, g, b, a] = c.to_srgba_unmultiplied();
+    Rgba {
+        r: r as f32 / 255.0,
+        g: g as f32 / 255.0,
+        b: b as f32 / 255.0,
+        a: a as f32 / 255.0,
+    }
+    .into()
+}
+
+pub fn bounds(r: Rect) -> Bounds<Pixels> {
+    Bounds::new(
+        point(px(r.min.x), px(r.min.y)),
+        size(px(r.width()), px(r.height())),
+    )
+}
+
+pub fn pos(p: gpui_kit::Point<Pixels>) -> Pos2 {
+    Pos2::new(f32::from(p.x), f32::from(p.y))
+}
+
+pub fn rect(b: Bounds<Pixels>) -> Rect {
+    Rect::from_min_size(
+        pos(b.origin),
+        vec2(f32::from(b.size.width), f32::from(b.size.height)),
+    )
+}
+
+/// GPUI wants BGRA.
+pub fn render_image(img: &image::RgbaImage) -> RenderImage {
+    let mut buf = img.clone();
+    for p in buf.pixels_mut() {
+        p.0.swap(0, 2);
+    }
+    RenderImage::new(vec![image::Frame::new(buf)])
+}
