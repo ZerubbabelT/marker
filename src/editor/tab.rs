@@ -7,6 +7,7 @@ use crate::{
 };
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
 use tokio::sync::broadcast::error::{RecvError, TryRecvError};
 
 #[derive(Clone, Copy, PartialEq)]
@@ -142,6 +143,25 @@ pub struct Tab {
     pub pages_open: bool,
     pub cursors: HashMap<String, Pos2>,
     pub next_id: u64,
+    /// When the last undo step was pushed by `commit` and the paths it edited, so rapid repeats
+    /// of the same edit (color-picker drags, slider scrubs, typing) fold into that one step.
+    pub last_commit: Option<(Instant, Vec<String>)>,
+}
+
+/// How soon a repeat of the same edit must follow to join the previous undo step.
+const COALESCE: Duration = Duration::from_secs(1);
+
+fn edit_paths(edits: &[Value]) -> Vec<String> {
+    edits
+        .iter()
+        .map(|e| {
+            format!(
+                "{} {}",
+                e["type"].as_str().unwrap_or(""),
+                e["path"].as_str().unwrap_or("")
+            )
+        })
+        .collect()
 }
 
 impl Tab {
@@ -204,6 +224,7 @@ impl Tab {
             pages_open: true,
             cursors: HashMap::new(),
             next_id: 0,
+            last_commit: None,
         }
     }
 
@@ -307,7 +328,6 @@ impl Tab {
         inverse
     }
 
-    // ponytail: every commit is one undo step, so color-picker drags make many; coalesce if it annoys.
     pub fn commit(&mut self, srv: &server::App, edits: Vec<Value>) {
         self.commit_from(srv, None, edits);
     }
@@ -318,9 +338,18 @@ impl Tab {
         }
         // Instances follow their main component in the same undo step.
         let edits = doc::with_component_sync(&self.doc, edits);
+        // Gestures with their own snapshot (drags) are always their own step.
+        let paths = base.is_none().then(|| edit_paths(&edits));
         let inv = self.run(srv, base, &edits);
-        self.undo.push(inv);
+        // The same paths again within a second: the step on top already restores what they held
+        // before the first edit (inverses are snapshots of each path), so keep it as is.
+        let repeat = matches!((&self.last_commit, &paths), (Some((at, prev)), Some(p))
+            if prev == p && at.elapsed() < COALESCE && !self.undo.is_empty());
+        if !repeat {
+            self.undo.push(inv);
+        }
         self.redo.clear();
+        self.last_commit = paths.map(|p| (Instant::now(), p));
     }
 
     pub fn chat(&self) -> &crate::agent::Chat {
@@ -382,12 +411,14 @@ impl Tab {
         inverse.reverse();
         self.undo.push(inverse);
         self.redo.clear();
+        self.last_commit = None;
     }
 
     pub fn undo(&mut self, srv: &server::App) {
         if let Some(e) = self.undo.pop() {
             let r = self.run(srv, None, &e);
             self.redo.push(r);
+            self.last_commit = None;
         }
     }
 
@@ -395,6 +426,7 @@ impl Tab {
         if let Some(e) = self.redo.pop() {
             let u = self.run(srv, None, &e);
             self.undo.push(u);
+            self.last_commit = None;
         }
     }
 
