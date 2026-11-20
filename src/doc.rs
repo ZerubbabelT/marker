@@ -1,6 +1,7 @@
 //! The document model: a flat `nodes` map plus `nodeRelationships`
 //! (childId -> parentId + "\0" + fractional sortKey), edited with JSON-pointer ops.
 use serde_json::{Map, Value, json};
+use std::collections::HashMap;
 
 pub const SEP: char = '\0';
 
@@ -323,8 +324,8 @@ fn midpoint(a: &str, b: Option<&str>) -> String {
     )
 }
 
-/// Child ids of `parent`, in sort-key order.
-// ponytail: O(nodes) scan per call; keep a parent->children index if files get large.
+/// Child ids of `parent`, in sort-key order. Scans every node: walks over the whole tree
+/// use `child_index` instead, or they go quadratic (20k nodes took 14 s).
 pub fn children(doc: &Value, parent: &str) -> Vec<String> {
     let mut kids: Vec<(&str, &str)> = doc["nodeRelationships"]
         .as_object()
@@ -337,6 +338,22 @@ pub fn children(doc: &Value, parent: &str) -> Vec<String> {
         .collect();
     kids.sort();
     kids.into_iter().map(|(_, id)| id.to_string()).collect()
+}
+
+/// Every parent's child ids in sort-key order, built in one pass (parents without children are absent).
+pub fn child_index(doc: &Value) -> HashMap<String, Vec<String>> {
+    let mut kids: HashMap<String, Vec<(&str, &str)>> = HashMap::new();
+    for (id, rel) in doc["nodeRelationships"].as_object().into_iter().flatten() {
+        if let Some((p, key)) = rel.as_str().and_then(|r| r.split_once(SEP)) {
+            kids.entry(p.to_string()).or_default().push((key, id));
+        }
+    }
+    kids.into_iter()
+        .map(|(p, mut v)| {
+            v.sort();
+            (p, v.into_iter().map(|(_, id)| id.to_string()).collect())
+        })
+        .collect()
 }
 
 /// Edits that append a new node as the last child of `parent`.
@@ -442,11 +459,11 @@ fn parent(doc: &Value, id: &str) -> Option<String> {
 
 /// `id` and its descendants, parents first.
 pub fn subtree(doc: &Value, id: &str) -> Vec<String> {
+    let index = child_index(doc);
     let mut out = vec![id.to_string()];
     let mut i = 0;
     while i < out.len() {
-        let kids = children(doc, &out[i]);
-        out.extend(kids);
+        out.extend(index.get(&out[i]).into_iter().flatten().cloned());
         i += 1;
     }
     out
@@ -784,6 +801,26 @@ mod tests {
         }
         assert_eq!(children(&d, "page-1"), ["b"]);
         assert!(d["nodes"].get("t").is_none());
+    }
+
+    #[test]
+    fn child_index_matches_children() {
+        let d = welcome_file("w");
+        let index = child_index(&d);
+        for id in d["nodes"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .chain(["page-1"])
+        {
+            assert_eq!(
+                index.get(id).cloned().unwrap_or_default(),
+                children(&d, id),
+                "{id}"
+            );
+        }
+        assert!(subtree(&d, "page-1").len() > 5);
     }
 
     #[test]
