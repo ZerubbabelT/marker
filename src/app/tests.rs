@@ -138,6 +138,36 @@ fn drag_moves_an_artboard_in_one_undo_step(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn scrubbing_one_color_is_one_undo_step(cx: &mut TestAppContext) {
+    let (ws, cx, _g, _rt) = open(cx, "gpui-coalesce");
+    let before = style(&ws, cx, "hello", "background");
+    let set = |cx: &mut VisualTestContext, key: &str, v: &str| {
+        let (key, v) = (key.to_string(), json!(v));
+        ws.update(cx, |w, cx| {
+            w.with_tab(cx, |t, s| t.set_style(s, "hello", &key, Some(v)))
+        });
+    };
+    // A color-picker drag: many quick edits of one style.
+    for c in ["#111111", "#222222", "#333333"] {
+        set(cx, "background", c);
+    }
+    assert_eq!(tab(&ws, cx, |t| t.undo.len()), 1, "one step for the drag");
+    // A different style starts a new step.
+    set(cx, "color", "#444444");
+    assert_eq!(tab(&ws, cx, |t| t.undo.len()), 2);
+
+    let undo = |cx: &mut VisualTestContext| ws.update(cx, |w, cx| w.with_tab(cx, |t, s| t.undo(s)));
+    undo(cx);
+    undo(cx);
+    assert_eq!(style(&ws, cx, "hello", "background"), before);
+    ws.update(cx, |w, cx| w.with_tab(cx, |t, s| t.redo(s)));
+    assert_eq!(style(&ws, cx, "hello", "background"), json!("#333333"));
+    // After an undo/redo the same edit starts a new step, so it stays undoable.
+    set(cx, "background", "#555555");
+    assert_eq!(tab(&ws, cx, |t| t.undo.len()), 2);
+}
+
+#[gpui_kit::test]
 fn frame_and_text_tools_create_layers(cx: &mut TestAppContext) {
     let (ws, cx, _g, _rt) = open(cx, "gpui-tools");
     let p = at(&ws, cx, 700.0, 120.0);
