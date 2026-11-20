@@ -146,6 +146,33 @@ pub struct Tab {
     /// When the last undo step was pushed by `commit` and the paths it edited, so rapid repeats
     /// of the same edit (color-picker drags, slider scrubs, typing) fold into that one step.
     pub last_commit: Option<(Instant, Vec<String>)>,
+    /// Artboards an agent (MCP or the built-in chat) edited, and when it last did; drawn as "working".
+    pub working: HashMap<String, Instant>,
+}
+
+/// How long an artboard stays "working" after an agent's last edit to it, then how long it fades.
+const WORKING_HOLD: f32 = 2.0;
+const WORKING_FADE: f32 = 0.4;
+
+/// The node an edit touches (`/nodes/<id>/…` or `/nodeRelationships/<id>`).
+fn edited_node(edit: &Value) -> Option<&str> {
+    let path = edit["path"].as_str()?;
+    let rest = path
+        .strip_prefix("/nodes/")
+        .or_else(|| path.strip_prefix("/nodeRelationships/"))?;
+    rest.split('/').next().filter(|id| !id.is_empty())
+}
+
+/// The artboard holding `id` (itself if it is one): the ancestor whose parent is a page.
+fn artboard_of(doc: &Value, id: &str) -> Option<String> {
+    let mut cur = id.to_string();
+    loop {
+        let parent = canvas::parent_of(doc, &cur)?;
+        if canvas::parent_of(doc, &parent).is_none() {
+            return Some(cur);
+        }
+        cur = parent;
+    }
 }
 
 /// How soon a repeat of the same edit must follow to join the previous undo step.
@@ -225,6 +252,7 @@ impl Tab {
             cursors: HashMap::new(),
             next_id: 0,
             last_commit: None,
+            working: HashMap::new(),
         }
     }
 
@@ -241,8 +269,33 @@ impl Tab {
         format!("{}-{ms:x}-{}", self.client, self.next_id)
     }
 
+    /// How strongly to show `artboard` as being worked on by an agent: 1 while it edits, fading
+    /// to nothing once it has been quiet for a moment (agents don't say when they're done).
+    pub fn working_alpha(&self, artboard: &str) -> Option<f32> {
+        let quiet = self.working.get(artboard)?.elapsed().as_secs_f32() - WORKING_HOLD;
+        (quiet < WORKING_FADE).then(|| 1.0 - (quiet / WORKING_FADE).max(0.0))
+    }
+
+    /// Whether the canvas should keep animating: an artboard shows as worked on, or just stopped
+    /// (a few frames past the fade, so the last faint dots get painted over).
+    pub fn is_working(&self) -> bool {
+        let until = WORKING_HOLD + WORKING_FADE + 0.2;
+        self.working
+            .values()
+            .any(|at| at.elapsed().as_secs_f32() < until)
+    }
+
     /// Pull in edits and presence from other clients.
     pub fn poll(&mut self) {
+        let done: Vec<String> = self
+            .working
+            .keys()
+            .filter(|a| self.working_alpha(a).is_none())
+            .cloned()
+            .collect();
+        for a in done {
+            self.working.remove(&a);
+        }
         loop {
             let (from, msg) = match self.rx.try_recv() {
                 Ok(m) => m,
@@ -264,6 +317,16 @@ impl Tab {
                         (from == crate::agent::CLIENT, &mut self.agent_turn)
                     {
                         turn.extend(m["edits"].as_array().into_iter().flatten().cloned());
+                    }
+                    // MCP clients send as 0, the built-in agent as its own client.
+                    if from == 0 || from == crate::agent::CLIENT {
+                        let now = Instant::now();
+                        for e in m["edits"].as_array().into_iter().flatten() {
+                            if let Some(a) = edited_node(e).and_then(|n| artboard_of(&self.doc, n))
+                            {
+                                self.working.insert(a, now);
+                            }
+                        }
                     }
                     self.changed();
                 }

@@ -168,6 +168,36 @@ fn scrubbing_one_color_is_one_undo_step(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn an_agent_edit_shows_its_artboard_working(cx: &mut TestAppContext) {
+    let (ws, cx, _g, _rt) = open(cx, "gpui-working");
+    // An MCP client (sends as 0) edits a layer inside the "hello" artboard.
+    cx.update(|_, app| {
+        let srv = ws.read(app).server.clone();
+        srv.apply(
+            "welcome",
+            0,
+            &[json!({ "type": "add", "path": "/nodes/label/styles/color", "value": "#ff0000" })],
+        );
+    });
+    ws.update(cx, |w, _| w.tab_mut().unwrap().poll());
+    assert_eq!(tab(&ws, cx, |t| t.working_alpha("hello")), Some(1.0));
+    assert!(tab(&ws, cx, |t| t.is_working()));
+    assert_eq!(
+        tab(&ws, cx, |t| t.working_alpha("label")),
+        None,
+        "only artboards"
+    );
+
+    // The rain stays in range, moves over time, and holds still with reduced motion.
+    let vals: Vec<f32> = (0..40)
+        .map(|i| super::canvas::rain("hello", 3, 0, i as f32 * 0.05, false))
+        .collect();
+    assert!(vals.iter().all(|v| (0.0..=1.0).contains(v)));
+    assert!(vals.iter().any(|&v| v > 0.9) && vals.iter().any(|&v| v < 0.05));
+    assert_eq!(super::canvas::rain("hello", 3, 1, 1.23, true), 0.6);
+}
+
+#[gpui_kit::test]
 fn frame_and_text_tools_create_layers(cx: &mut TestAppContext) {
     let (ws, cx, _g, _rt) = open(cx, "gpui-tools");
     let p = at(&ws, cx, 700.0, 120.0);
