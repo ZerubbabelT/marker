@@ -301,7 +301,9 @@ fn layers(
             )
         })
         .collect();
-    let roots = crate::doc::children(&tab.doc, &page);
+    // One pass over the doc for the whole panel; `children` per row would rescan it every time.
+    let index = crate::doc::child_index(&tab.doc);
+    let roots = index.get(&page).cloned().unwrap_or_default();
     let mut list = v_flex().gap_px().child(
         list_header("pages-header", "Pages", pages_open, cx)
             .on_click(cx.listener(|ws, _, _, cx| {
@@ -374,7 +376,7 @@ fn layers(
             let tab = ws.tab().unwrap();
             (
                 tab.expanded.contains(&id),
-                crate::doc::children(&tab.doc, &id),
+                index.get(&id).cloned().unwrap_or_default(),
                 tab.is_selected(&id),
             )
         };

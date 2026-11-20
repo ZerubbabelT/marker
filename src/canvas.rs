@@ -1159,14 +1159,16 @@ fn visible(doc: &Value, id: &str) -> bool {
 /// Lay out every top-level node on `page` (artboards are positioned by their left/top).
 pub fn layout_page(doc: &Value, page: &str) -> PageLayout {
     let mut out = PageLayout::default();
-    for root in doc::children(doc, page) {
+    let kids = doc::child_index(doc);
+    for root in kids.get(page).into_iter().flatten() {
+        let root = root.as_str();
         if !visible(doc, &root) {
             continue;
         }
         let tokens = tokens_for(doc, mode_of(doc, &root));
         let mut tree: TaffyTree<String> = TaffyTree::new();
         let mut ids = HashMap::new();
-        let Some(node) = build(doc, &root, true, &tokens, &mut tree, &mut ids) else {
+        let Some(node) = build(doc, &kids, root, true, &tokens, &mut tree, &mut ids) else {
             continue;
         };
         let _ = tree.compute_layout_with_measure(
@@ -1233,6 +1235,7 @@ pub fn layout_page(doc: &Value, page: &str) -> PageLayout {
 
 fn build(
     doc: &Value,
+    index: &HashMap<String, Vec<String>>,
     id: &str,
     root: bool,
     tokens: &Map<String, Value>,
@@ -1244,10 +1247,12 @@ fn build(
         tree.new_leaf_with_context(taffy_style(&s, root, true), id.to_string())
             .ok()?
     } else {
-        let kids: Vec<NodeId> = doc::children(doc, id)
-            .iter()
+        let kids: Vec<NodeId> = index
+            .get(id)
+            .into_iter()
+            .flatten()
             .filter(|c| visible(doc, c))
-            .filter_map(|c| build(doc, c, false, tokens, tree, ids))
+            .filter_map(|c| build(doc, index, c, false, tokens, tree, ids))
             .collect();
         tree.new_with_children(taffy_style(&s, root, false), &kids)
             .ok()?
