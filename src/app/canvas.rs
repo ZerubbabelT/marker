@@ -560,13 +560,14 @@ impl Workspace {
                     snap::ALL,
                     true,
                 );
+                let ids: Vec<String> = items.iter().map(|(id, _)| id.clone()).collect();
                 for (id, orig) in items.clone() {
                     let p = orig + d;
                     let n = &mut tab.doc["nodes"][id.as_str()]["styles"];
                     n["left"] = json!(p.x.round());
                     n["top"] = json!(p.y.round());
                 }
-                tab.rev += 1;
+                tab.layout.preview_translate(&tab.doc, &ids, d);
             }
             Drag::Marquee { start, base } => {
                 let r = Rect::from_two_pos(*start, w);
@@ -667,13 +668,12 @@ impl Workspace {
                     n["left"] = json!((r.min.x - base.x).round());
                     n["top"] = json!((r.min.y - base.y).round());
                 }
-                tab.rev += 1;
+                tab.layout.preview_resize(&id, r);
             }
             Drag::Create { .. } | Drag::Reorder { .. } => {}
         }
         // Smart guides follow the moved/resized layers.
         let tab = self.tab_mut().unwrap();
-        tab.ensure_layout();
         tab.guides = match &tab.drag {
             Some(Drag::Move { items, others, .. }) => {
                 let moving = items
