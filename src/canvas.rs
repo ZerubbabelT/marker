@@ -404,6 +404,7 @@ pub fn scale_of(s: &Map<String, Value>) -> (f32, f32) {
 pub struct PageLayout {
     pub items: Vec<Item>,
     pub index: HashMap<String, usize>,
+    preview_offsets: HashMap<String, Vec2>,
 }
 
 impl PageLayout {
@@ -431,8 +432,15 @@ impl PageLayout {
         }
         for item in &mut self.items {
             if preview.contains(&item.id) {
-                item.rect = item.rect.translate(delta);
-                item.clip = item.clip.translate(delta);
+                let previous = self
+                    .preview_offsets
+                    .get(&item.id)
+                    .copied()
+                    .unwrap_or(Vec2::ZERO);
+                let step = delta - previous;
+                item.rect = item.rect.translate(step);
+                item.clip = item.clip.translate(step);
+                self.preview_offsets.insert(item.id.clone(), delta);
             }
         }
     }
@@ -441,7 +449,6 @@ impl PageLayout {
     pub fn preview_resize(&mut self, id: &str, rect: Rect) {
         if let Some(&i) = self.index.get(id) {
             self.items[i].rect = rect;
-            self.items[i].clip = rect;
         }
     }
 
@@ -1608,6 +1615,7 @@ mod tests {
                 ("b".to_string(), 1),
                 ("c".to_string(), 2),
             ]),
+            preview_offsets: HashMap::new(),
             items: vec![
                 Item {
                     id: "a".to_string(),
@@ -1644,16 +1652,23 @@ mod tests {
         assert_eq!(layout.rect("a").unwrap().min, Pos2::new(15.0, 17.0));
         assert_eq!(layout.rect("b").unwrap().min, Pos2::new(25.0, 27.0));
         assert_eq!(layout.rect("c").unwrap().min, Pos2::new(200.0, 300.0));
+
+        layout.preview_translate(&doc, &["a".to_string()], Vec2::new(10.0, -6.0));
+
+        assert_eq!(layout.rect("a").unwrap().min, Pos2::new(20.0, 14.0));
+        assert_eq!(layout.rect("b").unwrap().min, Pos2::new(30.0, 24.0));
+        assert_eq!(layout.rect("c").unwrap().min, Pos2::new(200.0, 300.0));
     }
 
     #[test]
     fn page_layout_preview_resize_updates_rect() {
         let mut layout = PageLayout {
             index: HashMap::from([("a".to_string(), 0)]),
+            preview_offsets: HashMap::new(),
             items: vec![Item {
                 id: "a".to_string(),
                 rect: Rect::from_min_size(Pos2::ZERO, Vec2::new(10.0, 10.0)),
-                clip: Rect::EVERYTHING,
+                clip: Rect::from_min_size(Pos2::new(-20.0, -30.0), Vec2::new(200.0, 300.0)),
                 depth: 0,
                 opacity: 1.0,
                 styles: Map::new(),
@@ -1665,6 +1680,10 @@ mod tests {
         layout.preview_resize("a", rect);
 
         assert_eq!(layout.rect("a"), Some(rect));
+        assert_eq!(
+            layout.items[0].clip,
+            Rect::from_min_size(Pos2::new(-20.0, -30.0), Vec2::new(200.0, 300.0))
+        );
     }
 
     #[test]
