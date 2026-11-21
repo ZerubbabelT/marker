@@ -138,6 +138,42 @@ fn drag_moves_an_artboard_in_one_undo_step(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn resizing_artboard_reflows_children_during_drag(cx: &mut TestAppContext) {
+    let (ws, cx, _g, _rt) = open(cx, "gpui-resize-reflow");
+    ws.update(cx, |w, cx| {
+        w.with_tab(cx, |t, _| t.select(Some("hello".into())));
+    });
+    frame(cx);
+
+    let before = tab(&ws, cx, |t| t.layout.rect("label").unwrap().min.y);
+    let start = at(&ws, cx, 1440.0, 900.0);
+    let end = at(&ws, cx, 1440.0, 500.0);
+    cx.simulate_mouse_move(start, None, Modifiers::default());
+    cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(end, MouseButton::Left, Modifiers::default());
+    frame(cx);
+
+    let (after, recomputed) = tab(&ws, cx, |t| {
+        (
+            t.layout.rect("label").unwrap().min.y,
+            canvas::layout_page(&t.doc, &t.page)
+                .rect("label")
+                .unwrap()
+                .min
+                .y,
+        )
+    });
+    assert_ne!(
+        recomputed, before,
+        "the resized document should reflow when its layout is rebuilt"
+    );
+    assert_ne!(
+        after, before,
+        "children should reflow as the artboard resizes"
+    );
+}
+
+#[gpui_kit::test]
 fn scrubbing_one_color_is_one_undo_step(cx: &mut TestAppContext) {
     let (ws, cx, _g, _rt) = open(cx, "gpui-coalesce");
     let before = style(&ws, cx, "hello", "background");
