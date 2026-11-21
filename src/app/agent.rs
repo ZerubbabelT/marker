@@ -220,7 +220,26 @@ fn header(ws: &mut Workspace, cx: &mut Context<Workspace>) -> impl IntoElement +
 fn empty_state(cx: &mut Context<Workspace>) -> impl IntoElement + use<> {
     let muted = cx.theme().muted_foreground;
     let mut col = v_flex().gap_2().px_3().pt_2().items_start();
-    if !agent::available() {
+    if !agent::Provider::Claude.available() && !agent::Provider::Codex.available() {
+        col = col.child(
+            v_flex()
+                .gap_1()
+                .p_3()
+                .rounded_lg()
+                .border_1()
+                .border_color(cx.theme().border)
+                .child(
+                    div()
+                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                        .child("No agent CLI is installed"),
+                )
+                .child(
+                    div()
+                        .text_color(muted)
+                        .child("Install Claude Code or Codex CLI, then log in."),
+                ),
+        );
+    } else if !agent::Provider::Claude.available() {
         col = col.child(
             v_flex()
                 .gap_1()
@@ -243,6 +262,16 @@ fn empty_state(cx: &mut Context<Workspace>) -> impl IntoElement + use<> {
                         .text_color(muted)
                         .child("Then run `claude` once to log in."),
                 ),
+        );
+    } else if !agent::Provider::Codex.available() {
+        col = col.child(
+            v_flex()
+                .gap_1()
+                .p_3()
+                .rounded_lg()
+                .border_1()
+                .border_color(cx.theme().border)
+                .child(div().text_color(muted).child("Codex CLI isn't installed")),
         );
     }
     col = col.child(
@@ -540,6 +569,10 @@ fn chip(i: Lucide, text: String, theme: &gpui_kit::component::Theme) -> Div {
 fn composer(ws: &mut Workspace, cx: &mut Context<Workspace>) -> impl IntoElement + use<> {
     let theme = cx.theme().clone();
     let tab = ws.tab().unwrap();
+    let provider = tab.chat().provider;
+    let provider_name = provider.name();
+    let models = provider.models();
+    let model = tab.agent_opts.model.min(models.len().saturating_sub(1));
     let selection = tab.selection.as_ref().map(|s| {
         tab.doc["nodes"][s.as_str()]["label"]
             .as_str()
@@ -553,7 +586,6 @@ fn composer(ws: &mut Workspace, cx: &mut Context<Workspace>) -> impl IntoElement
         .map(|a| a.name.clone())
         .collect();
     let busy = tab.agent_busy();
-    let model = tab.agent_opts.model;
     let has_sel = tab.selection.is_some();
     let entity = cx.entity();
     let mut chips = h_flex().gap_1().flex_wrap();
@@ -629,14 +661,38 @@ fn composer(ws: &mut Workspace, cx: &mut Context<Workspace>) -> impl IntoElement
                 )
         });
     let e = entity.clone();
+    let provider_pick = Button::new("provider")
+        .ghost()
+        .xsmall()
+        .label(provider_name)
+        .dropdown_caret(true)
+        .dropdown_menu_with_anchor(gpui_kit::Anchor::BottomRight, move |mut menu, window, _| {
+            menu = menu.min_w(160.).label("PROVIDER");
+            for p in agent::Provider::ALL {
+                let p = *p;
+                menu = menu.item(
+                    PopupMenuItem::new(p.name())
+                        .checked(p == provider)
+                        .disabled(!p.available())
+                        .on_click(window.listener_for(&e, move |ws, _, _, cx| {
+                            ws.with_tab(cx, |t, _| {
+                                t.chat_mut().provider = p;
+                                t.agent_opts.model = 0;
+                            })
+                        })),
+                );
+            }
+            menu
+        });
+    let e = entity.clone();
     let model_pick = Button::new("model")
         .ghost()
         .xsmall()
-        .label(agent::MODELS[model].1)
+        .label(models[model].1)
         .dropdown_caret(true)
         .dropdown_menu_with_anchor(gpui_kit::Anchor::BottomRight, move |mut menu, window, _| {
             menu = menu.min_w(160.);
-            for (i, (_, label)) in agent::MODELS.iter().enumerate() {
+            for (i, (_, label)) in models.iter().enumerate() {
                 menu = menu.item(PopupMenuItem::new(*label).checked(i == model).on_click(
                     window.listener_for(&e, move |ws, _, _, cx| {
                         ws.with_tab(cx, |t, _| t.agent_opts.model = i)
@@ -680,6 +736,7 @@ fn composer(ws: &mut Workspace, cx: &mut Context<Workspace>) -> impl IntoElement
                 .gap_1()
                 .child(attach)
                 .child(div().flex_1())
+                .child(provider_pick)
                 .child(model_pick)
                 .child(send),
         )
