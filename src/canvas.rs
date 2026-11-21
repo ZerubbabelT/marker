@@ -5,7 +5,7 @@ use crate::draw::{CornerRadius, Painter, Shape, Stroke, StrokeKind};
 use crate::geom::{Color32, Pos2, Rect, Vec2};
 use crate::text::{Align, FontFamily, FontId, Galley};
 use serde_json::{Map, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use taffy::prelude::*;
 
 /// One laid-out node, in world coordinates, in paint order (parents before children).
@@ -404,11 +404,52 @@ pub fn scale_of(s: &Map<String, Value>) -> (f32, f32) {
 pub struct PageLayout {
     pub items: Vec<Item>,
     pub index: HashMap<String, usize>,
+    preview_offsets: HashMap<String, Vec2>,
 }
 
 impl PageLayout {
     pub fn rect(&self, id: &str) -> Option<Rect> {
         self.index.get(id).map(|&i| self.items[i].rect)
+    }
+
+    /// Updates moved/selected subtrees without rebuilding the whole Taffy layout.
+    /// The document layout is rebuilt after the gesture commits.
+    pub fn preview_translate(&mut self, doc: &Value, ids: &[String], delta: Vec2) {
+        let mut preview: HashSet<String> = HashSet::new();
+        let index = doc::child_index(doc);
+        for id in ids {
+            preview.insert(id.clone());
+            let mut i = 0;
+            let mut queued = vec![id.clone()];
+            while i < queued.len() {
+                let children = index.get(&queued[i]).into_iter().flatten();
+                for child in children {
+                    preview.insert(child.clone());
+                    queued.push(child.clone());
+                }
+                i += 1;
+            }
+        }
+        for item in &mut self.items {
+            if preview.contains(&item.id) {
+                let previous = self
+                    .preview_offsets
+                    .get(&item.id)
+                    .copied()
+                    .unwrap_or(Vec2::ZERO);
+                let step = delta - previous;
+                item.rect = item.rect.translate(step);
+                item.clip = item.clip.translate(step);
+                self.preview_offsets.insert(item.id.clone(), delta);
+            }
+        }
+    }
+
+    /// Updates a resized item's preview rectangle without rebuilding all page layout.
+    pub fn preview_resize(&mut self, id: &str, rect: Rect) {
+        if let Some(&i) = self.index.get(id) {
+            self.items[i].rect = rect;
+        }
     }
 
     /// The node's rotation and flips (identity when it has none).
@@ -1558,6 +1599,92 @@ fn paint_item(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn page_layout_preview_translate_is_lightweight_and_includes_descendants() {
+        let doc = json!({
+            "nodes": { "a": {}, "b": {}, "c": {} },
+            "nodeRelationships": {
+                "b": "a\0b",
+                "c": "other\0c"
+            }
+        });
+        let mut layout = PageLayout {
+            index: HashMap::from([
+                ("a".to_string(), 0),
+                ("b".to_string(), 1),
+                ("c".to_string(), 2),
+            ]),
+            preview_offsets: HashMap::new(),
+            items: vec![
+                Item {
+                    id: "a".to_string(),
+                    rect: Rect::from_min_size(Pos2::new(10.0, 20.0), Vec2::new(100.0, 50.0)),
+                    clip: Rect::EVERYTHING,
+                    depth: 0,
+                    opacity: 1.0,
+                    styles: Map::new(),
+                    xf: Xf::ID,
+                },
+                Item {
+                    id: "b".to_string(),
+                    rect: Rect::from_min_size(Pos2::new(20.0, 30.0), Vec2::new(20.0, 10.0)),
+                    clip: Rect::EVERYTHING,
+                    depth: 1,
+                    opacity: 1.0,
+                    styles: Map::new(),
+                    xf: Xf::ID,
+                },
+                Item {
+                    id: "c".to_string(),
+                    rect: Rect::from_min_size(Pos2::new(200.0, 300.0), Vec2::new(20.0, 10.0)),
+                    clip: Rect::EVERYTHING,
+                    depth: 0,
+                    opacity: 1.0,
+                    styles: Map::new(),
+                    xf: Xf::ID,
+                },
+            ],
+        };
+
+        layout.preview_translate(&doc, &["a".to_string()], Vec2::new(5.0, -3.0));
+
+        assert_eq!(layout.rect("a").unwrap().min, Pos2::new(15.0, 17.0));
+        assert_eq!(layout.rect("b").unwrap().min, Pos2::new(25.0, 27.0));
+        assert_eq!(layout.rect("c").unwrap().min, Pos2::new(200.0, 300.0));
+
+        layout.preview_translate(&doc, &["a".to_string()], Vec2::new(10.0, -6.0));
+
+        assert_eq!(layout.rect("a").unwrap().min, Pos2::new(20.0, 14.0));
+        assert_eq!(layout.rect("b").unwrap().min, Pos2::new(30.0, 24.0));
+        assert_eq!(layout.rect("c").unwrap().min, Pos2::new(200.0, 300.0));
+    }
+
+    #[test]
+    fn page_layout_preview_resize_updates_rect() {
+        let mut layout = PageLayout {
+            index: HashMap::from([("a".to_string(), 0)]),
+            preview_offsets: HashMap::new(),
+            items: vec![Item {
+                id: "a".to_string(),
+                rect: Rect::from_min_size(Pos2::ZERO, Vec2::new(10.0, 10.0)),
+                clip: Rect::from_min_size(Pos2::new(-20.0, -30.0), Vec2::new(200.0, 300.0)),
+                depth: 0,
+                opacity: 1.0,
+                styles: Map::new(),
+                xf: Xf::ID,
+            }],
+        };
+        let rect = Rect::from_min_size(Pos2::new(4.0, 6.0), Vec2::new(80.0, 40.0));
+
+        layout.preview_resize("a", rect);
+
+        assert_eq!(layout.rect("a"), Some(rect));
+        assert_eq!(
+            layout.items[0].clip,
+            Rect::from_min_size(Pos2::new(-20.0, -30.0), Vec2::new(200.0, 300.0))
+        );
+    }
 
     #[test]
     fn path_data_round_trips_and_reads_svg_commands() {
