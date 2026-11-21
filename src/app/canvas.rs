@@ -668,7 +668,9 @@ impl Workspace {
                     n["left"] = json!((r.min.x - base.x).round());
                     n["top"] = json!((r.min.y - base.y).round());
                 }
-                tab.layout.preview_resize(&id, r);
+                // Resizing can reflow descendants and clips; pure moves stay on the cheap preview path.
+                tab.rev += 1;
+                tab.ensure_layout();
             }
             Drag::Create { .. } | Drag::Reorder { .. } => {}
         }

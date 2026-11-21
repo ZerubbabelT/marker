@@ -1,6 +1,6 @@
 [package]
 name = "marker"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 
 [dependencies]
@@ -37,6 +37,7 @@ gpui-pre-linux = { path = "vendor/gpui-pre-linux" }
 gpui-component = { path = "vendor/gpui-component" }
 gpui-pre = { path = "vendor/gpui-pre" }
 
+# Keep target/ small: line numbers for our code, no debug info for dependencies.
 [profile.dev]
 debug = "line-tables-only"
 
