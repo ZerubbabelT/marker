@@ -29,6 +29,7 @@ pub const FILE_EDIT_BATCH: u64 = 15;
 
 /// Where the server listens (the built-in agent's MCP URL points here).
 pub static ADDR: Mutex<String> = Mutex::new(String::new());
+static SHARE_PORT: Mutex<u16> = Mutex::new(0);
 
 /// The file in front in the desktop app; MCP tools use it when no fileId is given.
 pub static ACTIVE: Mutex<String> = Mutex::new(String::new());
@@ -306,6 +307,175 @@ async fn export_html(
     Html(doc::to_html(&app.doc(&file_id), &node_id)).into_response()
 }
 
+/// Stable, unguessable link for read-only viewing on this server.
+pub fn share_url(file_id: &str) -> Option<String> {
+    if !valid_id(file_id) {
+        return None;
+    }
+    let dir = data_dir().join("shares");
+    std::fs::create_dir_all(&dir).ok()?;
+    let path = dir.join(format!("{file_id}.txt"));
+    let token = std::fs::read_to_string(&path)
+        .ok()
+        .filter(|s| uuid::Uuid::parse_str(s.trim()).is_ok())
+        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    std::fs::write(path, &token).ok()?;
+    let port = *SHARE_PORT.lock().ok()?;
+    if port == 0 {
+        return None;
+    }
+    let ip = std::net::UdpSocket::bind("0.0.0.0:0")
+        .ok()
+        .and_then(|s| {
+            s.connect("8.8.8.8:80").ok()?;
+            s.local_addr().ok().map(|a| a.ip())
+        })
+        .unwrap_or(std::net::Ipv4Addr::LOCALHOST.into());
+    Some(format!("http://{ip}:{port}/s/{token}"))
+}
+
+async fn shared(Path(token): Path<String>, State(app): State<App>) -> impl IntoResponse {
+    let Some(file_id) = shared_file_id(&token) else {
+        return (axum::http::StatusCode::NOT_FOUND, "share not found").into_response();
+    };
+    let doc = app.doc(&file_id);
+    Html(share_page(&doc, &token)).into_response()
+}
+
+fn shared_file_id(token: &str) -> Option<String> {
+    std::fs::read_dir(data_dir().join("shares"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .find_map(|e| {
+            let id = e.file_name().to_str()?.strip_suffix(".txt")?.to_owned();
+            (valid_id(&id)
+                && std::fs::read_to_string(e.path())
+                    .ok()
+                    .is_some_and(|stored| stored.trim() == token))
+            .then_some(id)
+        })
+}
+
+async fn shared_sync(
+    ws: WebSocketUpgrade,
+    Path(token): Path<String>,
+    State(app): State<App>,
+) -> impl IntoResponse {
+    let Some(file_id) = shared_file_id(&token) else {
+        return axum::http::StatusCode::NOT_FOUND.into_response();
+    };
+    ws.on_upgrade(move |socket| async move {
+        let (mut sink, mut stream) = socket.split();
+        let (client, file, mut rx) = app.join(&file_id);
+        if sink.send(Message::Text(json!({ T: FILE_PAYLOAD, "file": file, "clientIndex": client, "accessLevel": "view" }).to_string().into())).await.is_err() { return; }
+        let (out_tx, mut out_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+        let fwd = out_tx.clone();
+        let relay = tokio::spawn(async move { while let Ok((from, msg)) = rx.recv().await { if from != client && fwd.send(msg).is_err() { break; } } });
+        let writer = tokio::spawn(async move { while let Some(msg) = out_rx.recv().await { if sink.send(Message::Text(msg.into())).await.is_err() { break; } } });
+        while let Some(Ok(Message::Text(text))) = stream.next().await {
+            if serde_json::from_str::<Value>(&text).is_ok_and(|msg| msg[T].as_u64() == Some(PING)) { let _ = out_tx.send(json!({ T: PONG }).to_string()); }
+        }
+        app.broadcast(&file_id, client, json!({ T: USER_LEFT, "clientId": client.to_string() }));
+        relay.abort(); writer.abort();
+    })
+}
+
+fn share_page(doc: &Value, token: &str) -> String {
+    let pages = doc["pages"].as_array().cloned().unwrap_or_default();
+    let mut nav = String::new();
+    let mut layers = String::new();
+    let mut content = String::new();
+    for (i, page) in pages.iter().enumerate() {
+        let id = page["id"].as_str().unwrap_or_default();
+        let label = page["label"].as_str().unwrap_or("Page");
+        nav.push_str(&format!(
+            "<button class=page-link onclick=\"showPage({i})\"><span class=page-number>{:02}</span><span>{}</span></button>",
+            i + 1,
+            crate::draw::esc(label),
+        ));
+        let layout = crate::render::layout(doc, id);
+        let roots = crate::doc::children(doc, id);
+        let (w, h) = roots
+            .iter()
+            .filter_map(|root| layout.rect(root))
+            .fold((1.0f32, 1.0f32), |(w, h), r| {
+                (w.max(r.max.x), h.max(r.max.y))
+            });
+        let page_layers = roots
+            .iter()
+            .flat_map(|root| crate::doc::subtree(doc, root))
+            .map(|id| {
+                let node = &doc["nodes"][&id];
+                format!(
+                    "<div class=layer-row><span class=layer-dot></span><span>{}</span></div>",
+                    crate::draw::esc(
+                        node["label"]
+                            .as_str()
+                            .or(node["component"].as_str())
+                            .unwrap_or("Layer")
+                    )
+                )
+            })
+            .collect::<String>();
+        layers.push_str(&format!(
+            "<div class=layers-page id=layers-{i}>{page_layers}</div>"
+        ));
+        let art = roots
+            .iter()
+            .filter_map(|root| {
+                let rect = layout.rect(root)?;
+                let svg = crate::render::svg(doc, root)?;
+                Some(format!(
+                    "<div style=\"position:absolute;left:{}px;top:{}px\">{svg}</div>",
+                    rect.min.x, rect.min.y
+                ))
+            })
+            .collect::<String>();
+        let bg = page["canvasColor"]
+            .as_str()
+            .and_then(|s| crate::canvas::color(s, &crate::canvas::tokens(doc)))
+            .map(crate::canvas::hex)
+            .unwrap_or_else(|| "#282828".into());
+        content.push_str(&format!(
+            "<div class=page id=page-{i}><div class=canvas-frame><div class=canvas style=\"background:{bg};width:{w}px;height:{h}px\">{art}</div></div></div>"
+        ));
+    }
+    if pages.is_empty() {
+        content.push_str("<div class=empty>Nothing to show</div>");
+    }
+
+    let html = r#"<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>__TITLE__</title>
+<style>
+*{box-sizing:border-box}:root{color-scheme:dark;font:13px Inter,ui-sans-serif,system-ui,-apple-system,sans-serif;color:#ececec;background:#1d1d1f}
+body{margin:0;height:100vh;overflow:hidden}button{font:inherit;color:inherit}
+.topbar{height:60px;display:flex;align-items:center;gap:16px;padding:0 20px;border-bottom:1px solid #353537;background:#202022}
+.brand{width:28px;height:28px;display:grid;place-items:center;border:1px solid #555;border-radius:7px;color:#f2f2f2;font-size:12px;font-weight:650}
+.file{min-width:0;display:flex;flex-direction:column;gap:3px}.file strong{font-size:13px;font-weight:550;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.file small{color:#929295;font-size:11px}.spacer{flex:1}
+.toolbar{display:flex;align-items:center;gap:6px}.tool,.mobile-pages{height:30px;min-width:30px;display:inline-flex;align-items:center;justify-content:center;border:1px solid transparent;border-radius:6px;background:transparent;color:#c7c7c9;cursor:pointer}
+.tool:hover,.mobile-pages:hover{background:#303033;border-color:#424245}.tool:focus-visible,.page-link:focus-visible,.mobile-pages:focus-visible{outline:2px solid #8ab4ff;outline-offset:2px}
+.zoom-label{min-width:42px;text-align:center;color:#b5b5b8;font-size:11px;font-variant-numeric:tabular-nums}.divider{width:1px;height:20px;background:#3b3b3e;margin:0 5px}
+.readonly{display:flex;align-items:center;gap:6px;padding:6px 9px;border:1px solid #3b3b3e;border-radius:6px;color:#bababe;font-size:11px;white-space:nowrap}.lock{width:12px;height:12px;border:1.5px solid #a5a5a8;border-radius:3px;position:relative}.lock:before{content:'';position:absolute;width:6px;height:5px;left:1.5px;top:-5px;border:1.5px solid #a5a5a8;border-bottom:0;border-radius:5px 5px 0 0}.mobile-pages{display:none}
+.workspace{height:calc(100vh - 60px);display:grid;grid-template-columns:232px minmax(0,1fr)}aside{min-width:0;overflow:auto;padding:20px 12px 24px;border-right:1px solid #353537;background:#202022}
+.section-title{display:flex;align-items:center;justify-content:space-between;padding:0 8px;margin:0 0 8px;color:#939397;font-size:10px;font-weight:600;letter-spacing:.04em;text-transform:uppercase}.count{font:10px ui-monospace,monospace;color:#77777c}
+.page-list{display:grid;gap:2px;margin-bottom:24px}.page-link{width:100%;height:34px;display:flex;align-items:center;gap:10px;padding:0 9px;border:0;border-radius:5px;background:transparent;text-align:left;color:#c7c7ca;cursor:pointer}.page-link:hover{background:#2c2c2f}.page-link.active{background:#343438;color:#fff}.page-number{color:#85858a;font:10px ui-monospace,monospace}.page-link.active .page-number{color:#b8b8bd}
+.layer-row{height:29px;display:flex;align-items:center;gap:9px;padding:0 10px;color:#b5b5b9;font-size:12px}.layer-row span:last-child{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.layer-dot{width:8px;height:8px;flex:none;border:1px solid #78787d;border-radius:2px}
+.viewport{position:relative;min-width:0;min-height:0;display:grid;place-items:center;overflow:auto;padding:40px;background-color:#29292b;background-image:radial-gradient(#3b3b3d .7px,transparent .7px);background-size:18px 18px}
+.page{display:none;align-items:center;justify-content:center;min-width:100%;min-height:100%}.page.active{display:flex}.canvas-frame{flex:none;position:relative}.canvas{position:relative;transform-origin:top left;box-shadow:0 8px 30px #0005;overflow:hidden}.empty{color:#98989c;font-size:12px}
+@media(max-width:700px){.topbar{height:54px;padding:0 12px;gap:8px}.file small{display:none}.workspace{height:calc(100vh - 54px);display:block}aside{position:fixed;z-index:3;left:10px;right:10px;bottom:10px;max-height:42vh;padding:14px 12px;border:1px solid #414145;border-radius:10px;background:#202022;box-shadow:0 8px 30px #0007}aside.closed{display:none}.mobile-pages{display:inline-flex;border-color:#414145;padding:0 7px;font-size:10px;white-space:nowrap}.readonly{padding:5px 6px;font-size:10px}.zoom-label,.divider{display:none}.viewport{height:calc(100vh - 54px);padding:20px 12px 42vh}.page{min-height:100%}}
+</style>
+<header class="topbar"><div class="brand" aria-hidden="true">M</div><div class="file"><strong>__TITLE__</strong><small>Live preview</small></div><div class="spacer"></div><button class="mobile-pages" onclick="toggleLayers()" aria-label="Toggle pages and layers">Pages</button><div class="toolbar"><button class="tool" onclick="zoomBy(1.1)" aria-label="Zoom in">+</button><span class="zoom-label" id="zoom-label">Fit</span><button class="tool" onclick="zoomBy(.9)" aria-label="Zoom out">−</button><button class="tool" onclick="fit()" aria-label="Fit canvas"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M6 2H2v4M10 2h4v4M2 10v4h4m8-4v4h-4"/></svg></button><span class="divider"></span><span class="readonly"><i class="lock"></i>Read only</span></div></header>
+<div class="workspace"><aside id="sidebar"><div class="section-title">Pages<span class="count">__PAGE_COUNT__</span></div><nav class="page-list" aria-label="Pages">__NAV__</nav><div class="section-title">Layers<span class="count" id="layer-count"></span></div>__LAYERS__</aside><main class="viewport" id="viewport">__CONTENT__</main></div>
+<script>let scale=1,active=0;const pages=[...document.querySelectorAll('.page')];function fit(){const p=pages[active],c=p?.querySelector('.canvas');if(!c)return;const v=document.querySelector('#viewport'),w=parseFloat(c.style.width),h=parseFloat(c.style.height);scale=Math.max(.1,Math.min(1,(v.clientWidth-80)/w,(v.clientHeight-80)/h));applyScale()}function applyScale(){const p=pages[active],c=p?.querySelector('.canvas'),f=p?.querySelector('.canvas-frame');if(!c||!f)return;const w=parseFloat(c.style.width),h=parseFloat(c.style.height);f.style.width=(w*scale)+'px';f.style.height=(h*scale)+'px';c.style.transform='scale('+scale+')';document.querySelector('#zoom-label').textContent=Math.round(scale*100)+'%'}function zoomBy(d){scale=Math.max(.1,Math.min(3,scale*d));applyScale()}function showPage(i){active=i;pages.forEach((p,n)=>p.classList.toggle('active',n===i));document.querySelectorAll('.page-link').forEach((p,n)=>p.classList.toggle('active',n===i));document.querySelectorAll('.layers-page').forEach((p,n)=>p.hidden=n!==i);document.querySelector('#layer-count').textContent=document.querySelector('#layers-'+i)?.children.length||0;fit()}function toggleLayers(){document.querySelector('#sidebar').classList.toggle('closed')}window.addEventListener('resize',fit);showPage(0);new WebSocket('ws'+location.protocol.slice(4)+'//'+location.host+'/share-sync/__TOKEN__').onmessage=e=>{const m=JSON.parse(e.data);if(m['$t']===6||m['$t']===15)location.reload()}</script></html>"#;
+    let title = crate::draw::esc(doc["name"].as_str().unwrap_or("Shared design"));
+    html.replace("__TITLE__", &title)
+        .replace("__PAGE_COUNT__", &format!("{:02}", pages.len()))
+        .replace("__NAV__", &nav)
+        .replace("__LAYERS__", &layers)
+        .replace("__CONTENT__", &content)
+        .replace("__TOKEN__", token)
+}
+
 async fn asset(Path((file_id, name)): Path<(String, String)>) -> impl IntoResponse {
     let Some(bytes) =
         asset_path(&format!("/assets/{file_id}/{name}")).and_then(|p| std::fs::read(p).ok())
@@ -330,6 +500,8 @@ pub async fn serve(app: App, addr: String) {
             axum::routing::any(mcp::handle_agent),
         )
         .route("/files/{file_id}/html/{node_id}", get(export_html))
+        .route("/s/{token}", get(shared))
+        .route("/share-sync/{token}", get(shared_sync))
         .route("/assets/{file_id}/{name}", get(asset))
         .with_state(app);
     match tokio::net::TcpListener::bind(&addr).await {
@@ -340,6 +512,22 @@ pub async fn serve(app: App, addr: String) {
         Err(e) => {
             eprintln!("marker: could not bind {addr}: {e}. Desktop runs without sync/MCP server.")
         }
+    }
+}
+
+/// Share links get a separate LAN listener with only token-scoped, read-only routes.
+pub async fn serve_shared(app: App, port: u16) {
+    let router = Router::new()
+        .route("/s/{token}", get(shared))
+        .route("/share-sync/{token}", get(shared_sync))
+        .with_state(app);
+    match tokio::net::TcpListener::bind(("0.0.0.0", port)).await {
+        Ok(listener) => {
+            *SHARE_PORT.lock().unwrap() = listener.local_addr().map_or(port, |a| a.port());
+            println!("marker read-only sharing on port {port}");
+            let _ = axum::serve(listener, router).await;
+        }
+        Err(e) => eprintln!("marker: could not bind share server on port {port}: {e}"),
     }
 }
 
@@ -378,5 +566,31 @@ mod tests {
         ] {
             assert!(super::asset_path(bad).is_none(), "{bad}");
         }
+    }
+
+    #[test]
+    fn share_links_are_persisted_and_resolve_only_to_their_file() {
+        let _guard = super::test_data("share-token");
+        *super::ADDR.lock().unwrap() = "127.0.0.1:29980".into();
+        *super::SHARE_PORT.lock().unwrap() = 29981;
+        let first = super::share_url("design").unwrap();
+        assert_eq!(first, super::share_url("design").unwrap());
+        let token = first.rsplit('/').next().unwrap();
+        assert_ne!(token, "design");
+        assert_eq!(super::shared_file_id(token).as_deref(), Some("design"));
+        assert!(super::shared_file_id("not-a-token").is_none());
+    }
+
+    #[test]
+    fn shared_page_renders_pages_and_uses_only_the_read_only_socket() {
+        let d = crate::doc::welcome_file("design");
+        let page = super::share_page(&d, "secret-token");
+        assert!(page.contains("Hello, World"));
+        assert!(page.contains("Read only"));
+        assert!(page.contains("class=page-link"));
+        assert!(page.contains("class=canvas-frame"));
+        assert!(page.contains("function fit()"));
+        assert!(page.contains("/share-sync/secret-token"));
+        assert!(!page.contains("/sync/design"));
     }
 }
