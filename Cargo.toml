@@ -14,6 +14,7 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg"]
 # Already built for GPUI; rasterizes inserted SVGs.
 resvg = { version = "0.46", default-features = false, features = ["text"] }
 serde_json = "1.0.154"
+semver = "1"
 taffy = "0.15"
 tokio = { version = "1.54.1", features = ["full"] }
 uuid = { version = "1", features = ["v4"] }
