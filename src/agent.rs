@@ -1,5 +1,4 @@
-//! The built-in design agent, like Pencil's: the user's own Claude Code (`claude -p`), connected to this
-//! app's MCP server. No API key: it runs on whatever login Claude Code has. Its edits arrive through
+//! The built-in design agent, connected to this app's MCP server. Its edits arrive through
 //! `/mcp/agent/<file>` like any multiplayer client's (live, with an "Agent" cursor), and the desktop
 //! collects them so each turn is one undo step.
 use crate::{render, server};
@@ -16,13 +15,42 @@ use std::{
 /// The client id the agent's edits and cursor come from.
 pub const CLIENT: u64 = u64::MAX;
 
-/// Models to run Claude Code on, (`--model` alias, label).
-pub const MODELS: &[(&str, &str)] = &[("opus", "Opus"), ("sonnet", "Sonnet"), ("haiku", "Haiku")];
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Provider {
+    #[default]
+    Claude,
+    Codex,
+}
+
+impl Provider {
+    pub const ALL: &[Provider] = &[Provider::Claude, Provider::Codex];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Provider::Claude => "Claude Code",
+            Provider::Codex => "Codex CLI",
+        }
+    }
+
+    pub fn models(self) -> &'static [(&'static str, &'static str)] {
+        match self {
+            Provider::Claude => &[("opus", "Opus"), ("sonnet", "Sonnet"), ("haiku", "Haiku")],
+            Provider::Codex => &[("", "Default")],
+        }
+    }
+
+    pub fn available(self) -> bool {
+        match self {
+            Provider::Claude => available(),
+            Provider::Codex => codex_available(),
+        }
+    }
+}
 
 /// Per-turn settings from the prompt box.
 #[derive(Clone, Copy, Default)]
 pub struct Options {
-    /// Index into `MODELS`.
+    /// Index into the selected provider's model list.
     pub model: usize,
 }
 
@@ -31,11 +59,27 @@ fn claude_bin() -> String {
     std::env::var("MARKER_CLAUDE").unwrap_or("claude".into())
 }
 
+fn codex_bin() -> String {
+    std::env::var("MARKER_CODEX").unwrap_or("codex".into())
+}
+
 /// Whether Claude Code is installed (checked once).
 pub fn available() -> bool {
     static FOUND: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *FOUND.get_or_init(|| {
         Command::new(claude_bin())
+            .arg("--version")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+    })
+}
+
+fn codex_available() -> bool {
+    static FOUND: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *FOUND.get_or_init(|| {
+        Command::new(codex_bin())
             .arg("--version")
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -112,6 +156,8 @@ pub struct ToolInfo {
 /// One chat in one open file; a Claude Code session, resumed on every message.
 #[derive(Default)]
 pub struct Chat {
+    /// Provider-specific sessions cannot be shared between CLIs.
+    pub provider: Provider,
     /// Named after its first message.
     pub title: String,
     pub log: Vec<(Role, String)>,
@@ -154,7 +200,7 @@ fn system(file: &str) -> String {
 }
 
 impl Chat {
-    /// Send the input as a new turn: one `claude -p` run, resuming this chat's session.
+    /// Send the input as a new turn, resuming this chat's provider session.
     pub fn send(&mut self, app: &server::App, wake: &server::Wake, file: &str, opts: Options) {
         let text = std::mem::take(&mut self.input).trim().to_string();
         if text.is_empty() || self.busy {
@@ -173,57 +219,96 @@ impl Chat {
 
         let addr = server::ADDR.lock().unwrap().clone();
         let mcp = json!({ "mcpServers": { "marker": { "type": "http", "url": format!("http://{addr}/mcp/agent/{file}") } } });
-        let mut cmd = Command::new(claude_bin());
-        // Only marker's tools: no shell, no file access, no user settings or hooks.
-        cmd.args([
-            "-p",
-            "--input-format",
-            "stream-json",
-            "--output-format",
-            "stream-json",
-            "--verbose",
-            "--include-partial-messages",
-        ])
-        .args([
-            "--mcp-config",
-            &mcp.to_string(),
-            "--strict-mcp-config",
-            "--tools",
-            "",
-            "--allowedTools",
-            "mcp__marker",
-        ])
-        .args([
-            "--setting-sources",
-            "",
-            "--disable-slash-commands",
-            "--append-system-prompt",
-            &system(file),
-        ])
-        .current_dir(server::data_dir())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-        if let Some(m) = MODELS
-            .get(opts.model)
-            .map(|m| m.0)
-            .filter(|m| !m.is_empty())
-        {
-            cmd.args(["--model", m]);
-        }
-        if let Some(s) = &self.session {
-            cmd.args(["--resume", s]);
+        let mut cmd = Command::new(match self.provider {
+            Provider::Claude => claude_bin(),
+            Provider::Codex => codex_bin(),
+        });
+        if self.provider == Provider::Claude {
+            // Only marker's tools: no shell, no file access, no user settings or hooks.
+            cmd.args([
+                "-p",
+                "--input-format",
+                "stream-json",
+                "--output-format",
+                "stream-json",
+                "--verbose",
+                "--include-partial-messages",
+            ])
+            .args([
+                "--mcp-config",
+                &mcp.to_string(),
+                "--strict-mcp-config",
+                "--tools",
+                "",
+                "--allowedTools",
+                "mcp__marker",
+            ])
+            .args([
+                "--setting-sources",
+                "",
+                "--disable-slash-commands",
+                "--append-system-prompt",
+                &system(file),
+            ])
+            .current_dir(server::data_dir())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+            if let Some(m) = Provider::Claude
+                .models()
+                .get(opts.model)
+                .map(|m| m.0)
+                .filter(|m| !m.is_empty())
+            {
+                cmd.args(["--model", m]);
+            }
+            if let Some(s) = &self.session {
+                cmd.args(["--resume", s]);
+            }
+        } else {
+            let url = format!("http://{addr}/mcp/agent/{file}");
+            let prompt = format!("{}\n\nUser request:\n{}", system(file), text);
+            cmd.arg("exec");
+            if let Some(s) = &self.session {
+                cmd.args(["resume", s]);
+            }
+            cmd.args(["--json", "--ignore-user-config", "--skip-git-repo-check"]);
+            if self.session.is_none() {
+                cmd.args(["--sandbox", "read-only"]);
+            }
+            cmd.args(["-c", "approval_policy=\"never\"", "-c"])
+                .arg(format!(
+                    "mcp_servers.marker.url={}",
+                    serde_json::to_string(&url).unwrap()
+                ))
+                .args(["-c", "mcp_servers.marker.enabled=true"]);
+            if let Some((model, _)) = Provider::Codex.models().get(opts.model) {
+                if !model.is_empty() {
+                    cmd.args(["--model", model]);
+                }
+            }
+            cmd.current_dir(server::data_dir()).arg(prompt);
         }
         let mut child = match cmd.spawn() {
             Ok(c) => c,
             Err(e) => {
-                self.log.push((Role::Error, format!("Couldn't start Claude Code ({e}). Install it: npm i -g @anthropic-ai/claude-code")));
+                self.log.push((
+                    Role::Error,
+                    format!(
+                        "Couldn't start {} ({e}). Install it and log in, then try again.",
+                        self.provider.name()
+                    ),
+                ));
                 return;
             }
         };
-        let msg = json!({ "type": "user", "message": { "role": "user", "content": content } });
-        if let Some(mut stdin) = child.stdin.take() {
-            let _ = writeln!(stdin, "{msg}"); // dropped here: EOF ends the run after this message
+        if self.provider == Provider::Claude {
+            let msg = json!({ "type": "user", "message": { "role": "user", "content": content } });
+            if let Some(mut stdin) = child.stdin.take() {
+                let _ = writeln!(stdin, "{msg}"); // dropped here: EOF ends the run after this message
+            }
+        } else if let Some(stdin) = child.stdin.take() {
+            drop(stdin);
         }
         let (out, err) = (child.stdout.take().unwrap(), child.stderr.take().unwrap());
         let child = Arc::new(Mutex::new(child));
@@ -233,7 +318,8 @@ impl Chat {
         self.busy = true;
         self.stopped = false;
         self.started = Some(Instant::now());
-        let (app, wake, file) = (app.clone(), wake.clone(), file.to_string());
+        let (app, wake, file, provider) =
+            (app.clone(), wake.clone(), file.to_string(), self.provider);
         std::thread::spawn(move || {
             let notify = |e: Event| {
                 let _ = tx.send(e);
@@ -245,74 +331,147 @@ impl Chat {
                 let Ok(v) = serde_json::from_str::<Value>(&line) else {
                     continue;
                 };
-                match v["type"].as_str() {
-                    Some("system") if v["subtype"] == "init" => {
-                        if let Some(s) = v["session_id"].as_str() {
-                            notify(Event::Session(s.into()));
+                if provider == Provider::Codex {
+                    match v["type"].as_str() {
+                        Some("thread.started") => {
+                            if let Some(s) = v["thread_id"].as_str() {
+                                notify(Event::Session(s.into()));
+                            }
                         }
-                    }
-                    Some("assistant") => {
-                        for b in v["message"]["content"].as_array().into_iter().flatten() {
-                            match b["type"].as_str() {
-                                Some("text") => notify(Event::Text(
-                                    b["text"].as_str().unwrap_or("").trim().into(),
-                                )),
-                                Some("thinking") => notify(Event::Thought(
-                                    b["thinking"].as_str().unwrap_or("").trim().into(),
-                                    last.elapsed().as_secs().max(1),
-                                )),
-                                Some("tool_use") => notify(Event::Tool {
-                                    id: b["id"].as_str().unwrap_or("").into(),
-                                    name: b["name"]
-                                        .as_str()
-                                        .unwrap_or("")
-                                        .trim_start_matches("mcp__marker__")
-                                        .replace('_', " "),
-                                    input: b["input"].to_string(),
-                                }),
+                        Some("item.completed") => {
+                            let item = &v["item"];
+                            match item["type"].as_str() {
+                                Some("agent_message") => {
+                                    let text = item["text"].as_str().unwrap_or("").trim();
+                                    if !text.is_empty() {
+                                        notify(Event::Text(text.into()));
+                                    }
+                                }
+                                Some("reasoning") => {
+                                    let text = item["text"].as_str().unwrap_or("").trim();
+                                    if !text.is_empty() {
+                                        notify(Event::Thought(
+                                            text.into(),
+                                            last.elapsed().as_secs().max(1),
+                                        ));
+                                    }
+                                }
+                                Some("command_execution") | Some("mcp_tool_call") => {
+                                    let id = item["id"].as_str().unwrap_or("").into();
+                                    notify(Event::ToolDone {
+                                        id,
+                                        failed: item["status"].as_str() == Some("failed"),
+                                        image: None,
+                                    });
+                                }
                                 _ => {}
                             }
                         }
-                        last = Instant::now();
+                        Some("item.started") => {
+                            let item = &v["item"];
+                            let kind = item["type"].as_str();
+                            if kind == Some("command_execution") || kind == Some("mcp_tool_call") {
+                                let id = item["id"].as_str().unwrap_or("").into();
+                                let name = if kind == Some("mcp_tool_call") {
+                                    item["tool"].as_str().unwrap_or("tool").replace('_', " ")
+                                } else {
+                                    "run command".into()
+                                };
+                                notify(Event::Tool {
+                                    id,
+                                    name,
+                                    input: item["arguments"]
+                                        .as_object()
+                                        .map(|_| item["arguments"].to_string())
+                                        .unwrap_or_else(|| {
+                                            item["command"].as_str().unwrap_or("").into()
+                                        }),
+                                });
+                            }
+                        }
+                        Some("turn.completed") => {
+                            notify(Event::Took(v["turn"]["duration_ms"].as_u64().unwrap_or(0)));
+                        }
+                        Some("error") => {
+                            failed = true;
+                            notify(Event::Error(error_text(
+                                v["message"]
+                                    .as_str()
+                                    .unwrap_or("Codex stopped with an error."),
+                            )));
+                        }
+                        _ => {}
                     }
-                    Some("stream_event") if v["event"]["delta"]["type"] == "text_delta" => {
-                        notify(Event::Delta(
-                            v["event"]["delta"]["text"].as_str().unwrap_or("").into(),
-                        ));
-                    }
-                    Some("user") => {
-                        for b in v["message"]["content"]
-                            .as_array()
-                            .into_iter()
-                            .flatten()
-                            .filter(|b| b["type"] == "tool_result")
-                        {
-                            let image = b["content"]
+                } else {
+                    match v["type"].as_str() {
+                        Some("system") if v["subtype"] == "init" => {
+                            if let Some(s) = v["session_id"].as_str() {
+                                notify(Event::Session(s.into()));
+                            }
+                        }
+                        Some("assistant") => {
+                            for b in v["message"]["content"].as_array().into_iter().flatten() {
+                                match b["type"].as_str() {
+                                    Some("text") => notify(Event::Text(
+                                        b["text"].as_str().unwrap_or("").trim().into(),
+                                    )),
+                                    Some("thinking") => notify(Event::Thought(
+                                        b["thinking"].as_str().unwrap_or("").trim().into(),
+                                        last.elapsed().as_secs().max(1),
+                                    )),
+                                    Some("tool_use") => notify(Event::Tool {
+                                        id: b["id"].as_str().unwrap_or("").into(),
+                                        name: b["name"]
+                                            .as_str()
+                                            .unwrap_or("")
+                                            .trim_start_matches("mcp__marker__")
+                                            .replace('_', " "),
+                                        input: b["input"].to_string(),
+                                    }),
+                                    _ => {}
+                                }
+                            }
+                            last = Instant::now();
+                        }
+                        Some("stream_event") if v["event"]["delta"]["type"] == "text_delta" => {
+                            notify(Event::Delta(
+                                v["event"]["delta"]["text"].as_str().unwrap_or("").into(),
+                            ));
+                        }
+                        Some("user") => {
+                            for b in v["message"]["content"]
                                 .as_array()
                                 .into_iter()
                                 .flatten()
-                                .find_map(|c| c["source"]["data"].as_str())
-                                .and_then(thumbnail);
-                            notify(Event::ToolDone {
-                                id: b["tool_use_id"].as_str().unwrap_or("").into(),
-                                failed: b["is_error"] == true,
-                                image,
-                            });
+                                .filter(|b| b["type"] == "tool_result")
+                            {
+                                let image = b["content"]
+                                    .as_array()
+                                    .into_iter()
+                                    .flatten()
+                                    .find_map(|c| c["source"]["data"].as_str())
+                                    .and_then(thumbnail);
+                                notify(Event::ToolDone {
+                                    id: b["tool_use_id"].as_str().unwrap_or("").into(),
+                                    failed: b["is_error"] == true,
+                                    image,
+                                });
+                            }
+                            last = Instant::now();
                         }
-                        last = Instant::now();
+                        Some("result") if v["is_error"] != true => {
+                            notify(Event::Took(v["duration_ms"].as_u64().unwrap_or(0)))
+                        }
+                        Some("result") if v["is_error"] == true => {
+                            failed = true;
+                            notify(Event::Error(error_text(
+                                v["result"]
+                                    .as_str()
+                                    .unwrap_or("Claude Code stopped with an error."),
+                            )));
+                        }
+                        _ => {}
                     }
-                    Some("result") if v["is_error"] != true => {
-                        notify(Event::Took(v["duration_ms"].as_u64().unwrap_or(0)))
-                    }
-                    Some("result") if v["is_error"] == true => {
-                        failed = true;
-                        notify(Event::Error(error_text(
-                            v["result"]
-                                .as_str()
-                                .unwrap_or("Claude Code stopped with an error."),
-                        )));
-                    }
-                    _ => {}
                 }
             }
             let ok = child.lock().unwrap().wait().is_ok_and(|s| s.success());
