@@ -10,6 +10,7 @@ mod paint;
 mod props;
 #[cfg(test)]
 mod tests;
+mod update;
 
 use crate::geom::Pos2;
 use crate::{
@@ -263,6 +264,20 @@ impl Workspace {
             .or_else(|| server::list_files().first().cloned());
         if let Some(file) = start {
             ws.open(&file);
+        }
+        if !cfg!(test) {
+            let check = cx.background_executor().spawn(async {
+                update::available().and_then(|(version, url)| {
+                    update::is_newer(env!("CARGO_PKG_VERSION"), &version).then_some((version, url))
+                })
+            });
+            window
+                .spawn(cx, async move |cx| {
+                    if let Some((version, url)) = check.await {
+                        let _ = cx.update(|window, cx| update::show(&version, &url, window, cx));
+                    }
+                })
+                .detach();
         }
         ws
     }

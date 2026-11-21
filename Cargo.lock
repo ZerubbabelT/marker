@@ -3961,6 +3961,7 @@ dependencies = [
  "gpui-pre-platform",
  "image",
  "resvg 0.46.0",
+ "semver",
  "serde_json",
  "taffy",
  "tokio",
