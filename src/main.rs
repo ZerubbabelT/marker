@@ -18,6 +18,10 @@ fn main() {
     let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
     let addr = std::env::var("ADDR").unwrap_or_else(|_| "127.0.0.1:29980".into());
     rt.spawn(server::serve(app.clone(), addr.clone()));
+    let share_port = addr
+        .parse::<std::net::SocketAddr>()
+        .map_or(29981, |a| a.port().saturating_add(1));
+    rt.spawn(server::serve_shared(app.clone(), share_port));
     // Headless: just the sync + MCP server.
     if std::env::args().any(|a| a == "--server") {
         rt.block_on(std::future::pending::<()>());

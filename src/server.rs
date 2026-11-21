@@ -29,6 +29,7 @@ pub const FILE_EDIT_BATCH: u64 = 15;
 
 /// Where the server listens (the built-in agent's MCP URL points here).
 pub static ADDR: Mutex<String> = Mutex::new(String::new());
+static SHARE_PORT: Mutex<u16> = Mutex::new(0);
 
 /// The file in front in the desktop app; MCP tools use it when no fileId is given.
 pub static ACTIVE: Mutex<String> = Mutex::new(String::new());
@@ -306,6 +307,141 @@ async fn export_html(
     Html(doc::to_html(&app.doc(&file_id), &node_id)).into_response()
 }
 
+/// Stable, unguessable link for read-only viewing on this server.
+pub fn share_url(file_id: &str) -> Option<String> {
+    if !valid_id(file_id) {
+        return None;
+    }
+    let dir = data_dir().join("shares");
+    std::fs::create_dir_all(&dir).ok()?;
+    let path = dir.join(format!("{file_id}.txt"));
+    let token = std::fs::read_to_string(&path)
+        .ok()
+        .filter(|s| uuid::Uuid::parse_str(s.trim()).is_ok())
+        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    std::fs::write(path, &token).ok()?;
+    let port = *SHARE_PORT.lock().ok()?;
+    if port == 0 {
+        return None;
+    }
+    let ip = std::net::UdpSocket::bind("0.0.0.0:0")
+        .ok()
+        .and_then(|s| {
+            s.connect("8.8.8.8:80").ok()?;
+            s.local_addr().ok().map(|a| a.ip())
+        })
+        .unwrap_or(std::net::Ipv4Addr::LOCALHOST.into());
+    Some(format!("http://{ip}:{port}/s/{token}"))
+}
+
+async fn shared(Path(token): Path<String>, State(app): State<App>) -> impl IntoResponse {
+    let Some(file_id) = shared_file_id(&token) else {
+        return (axum::http::StatusCode::NOT_FOUND, "share not found").into_response();
+    };
+    let doc = app.doc(&file_id);
+    Html(share_page(&doc, &token)).into_response()
+}
+
+fn shared_file_id(token: &str) -> Option<String> {
+    std::fs::read_dir(data_dir().join("shares"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .find_map(|e| {
+            let id = e.file_name().to_str()?.strip_suffix(".txt")?.to_owned();
+            (valid_id(&id)
+                && std::fs::read_to_string(e.path())
+                    .ok()
+                    .is_some_and(|stored| stored.trim() == token))
+            .then_some(id)
+        })
+}
+
+async fn shared_sync(
+    ws: WebSocketUpgrade,
+    Path(token): Path<String>,
+    State(app): State<App>,
+) -> impl IntoResponse {
+    let Some(file_id) = shared_file_id(&token) else {
+        return axum::http::StatusCode::NOT_FOUND.into_response();
+    };
+    ws.on_upgrade(move |socket| async move {
+        let (mut sink, mut stream) = socket.split();
+        let (client, file, mut rx) = app.join(&file_id);
+        if sink.send(Message::Text(json!({ T: FILE_PAYLOAD, "file": file, "clientIndex": client, "accessLevel": "view" }).to_string().into())).await.is_err() { return; }
+        let (out_tx, mut out_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+        let fwd = out_tx.clone();
+        let relay = tokio::spawn(async move { while let Ok((from, msg)) = rx.recv().await { if from != client && fwd.send(msg).is_err() { break; } } });
+        let writer = tokio::spawn(async move { while let Some(msg) = out_rx.recv().await { if sink.send(Message::Text(msg.into())).await.is_err() { break; } } });
+        while let Some(Ok(Message::Text(text))) = stream.next().await {
+            if serde_json::from_str::<Value>(&text).is_ok_and(|msg| msg[T].as_u64() == Some(PING)) { let _ = out_tx.send(json!({ T: PONG }).to_string()); }
+        }
+        app.broadcast(&file_id, client, json!({ T: USER_LEFT, "clientId": client.to_string() }));
+        relay.abort(); writer.abort();
+    })
+}
+
+fn share_page(doc: &Value, token: &str) -> String {
+    let pages = doc["pages"].as_array().cloned().unwrap_or_default();
+    let mut nav = String::new();
+    let mut content = String::new();
+    for (i, page) in pages.iter().enumerate() {
+        let id = page["id"].as_str().unwrap_or_default();
+        let label = page["label"].as_str().unwrap_or("Page");
+        nav.push_str(&format!(
+            "<button onclick=\"showPage({i})\">{}</button>",
+            crate::draw::esc(label)
+        ));
+        let layout = crate::render::layout(doc, id);
+        let roots = crate::doc::children(doc, id);
+        let (w, h) = roots
+            .iter()
+            .filter_map(|root| layout.rect(root))
+            .fold((1.0f32, 1.0f32), |(w, h), r| {
+                (w.max(r.max.x), h.max(r.max.y))
+            });
+        let layers = roots
+            .iter()
+            .flat_map(|root| crate::doc::subtree(doc, root))
+            .map(|id| {
+                let node = &doc["nodes"][&id];
+                format!(
+                    "<div>{}</div>",
+                    crate::draw::esc(
+                        node["label"]
+                            .as_str()
+                            .or(node["component"].as_str())
+                            .unwrap_or("Layer")
+                    )
+                )
+            })
+            .collect::<String>();
+        let art = roots
+            .iter()
+            .filter_map(|root| {
+                let rect = layout.rect(root)?;
+                let svg = crate::render::svg(doc, root)?;
+                Some(format!(
+                    "<div style=\"position:absolute;left:{}px;top:{}px\">{svg}</div>",
+                    rect.min.x, rect.min.y
+                ))
+            })
+            .collect::<String>();
+        let bg = page["canvasColor"]
+            .as_str()
+            .and_then(|s| crate::canvas::color(s, &crate::canvas::tokens(doc)))
+            .map(crate::canvas::hex)
+            .unwrap_or_else(|| "#282828".into());
+        content.push_str(&format!("<div class=page><aside><b>Layers</b>{layers}</aside><section style=\"background:{bg};width:{w}px;height:{h}px\"><small>{}</small>{art}</section></div>", crate::draw::esc(label)));
+    }
+    format!(
+        "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><title>{}</title><style>*{{box-sizing:border-box}}body{{margin:0;background:#171717;color:#eee;font:14px Inter,system-ui}}header{{height:52px;display:flex;align-items:center;gap:18px;padding:0 20px;border-bottom:1px solid #333}}nav{{display:flex;gap:8px}}button{{background:#292929;color:#eee;border:0;border-radius:6px;padding:8px 12px;cursor:pointer}}main{{height:calc(100vh - 52px);overflow:auto;padding:32px}}.page{{display:flex;gap:16px;width:max-content;margin-bottom:30px}}aside{{width:190px;flex:none;color:#aaa}}aside b{{display:block;color:#eee;margin-bottom:10px}}aside div{{padding:7px 9px;border-radius:5px;background:#242424;margin:3px 0}}section{{position:relative;overflow:hidden;box-shadow:0 12px 50px #0008}}section small{{position:absolute;top:10px;left:12px;color:#888;z-index:2}}@media(max-width:700px){{main{{padding:12px}}aside{{position:fixed;z-index:3;bottom:0;left:0;right:0;width:auto;height:22vh;overflow:auto;background:#202020;padding:12px;border-top:1px solid #444}}section{{margin-bottom:24vh}}}}</style><header><b>{}</b><nav>{nav}</nav><button onclick=\"zoom(1.1)\">+</button><button onclick=\"zoom(.9)\">−</button><span>Read only</span></header><main>{content}</main><script>let z=1;function zoom(d){{z=Math.max(.25,Math.min(2,z*d));document.querySelector('main').style.zoom=z}}function showPage(i){{document.querySelectorAll('main .page').forEach((e,n)=>e.hidden=n!==i)}}showPage(0);new WebSocket('ws'+location.protocol.slice(4)+'//'+location.host+'/share-sync/{}').onmessage=e=>{{const m=JSON.parse(e.data);if(m['$t']===6||m['$t']===15)location.reload()}}</script>",
+        crate::draw::esc(doc["name"].as_str().unwrap_or("Shared design")),
+        crate::draw::esc(doc["name"].as_str().unwrap_or("Shared design")),
+        crate::draw::esc(token)
+    )
+}
+
 async fn asset(Path((file_id, name)): Path<(String, String)>) -> impl IntoResponse {
     let Some(bytes) =
         asset_path(&format!("/assets/{file_id}/{name}")).and_then(|p| std::fs::read(p).ok())
@@ -330,6 +466,8 @@ pub async fn serve(app: App, addr: String) {
             axum::routing::any(mcp::handle_agent),
         )
         .route("/files/{file_id}/html/{node_id}", get(export_html))
+        .route("/s/{token}", get(shared))
+        .route("/share-sync/{token}", get(shared_sync))
         .route("/assets/{file_id}/{name}", get(asset))
         .with_state(app);
     match tokio::net::TcpListener::bind(&addr).await {
@@ -340,6 +478,22 @@ pub async fn serve(app: App, addr: String) {
         Err(e) => {
             eprintln!("marker: could not bind {addr}: {e}. Desktop runs without sync/MCP server.")
         }
+    }
+}
+
+/// Share links get a separate LAN listener with only token-scoped, read-only routes.
+pub async fn serve_shared(app: App, port: u16) {
+    let router = Router::new()
+        .route("/s/{token}", get(shared))
+        .route("/share-sync/{token}", get(shared_sync))
+        .with_state(app);
+    match tokio::net::TcpListener::bind(("0.0.0.0", port)).await {
+        Ok(listener) => {
+            *SHARE_PORT.lock().unwrap() = listener.local_addr().map_or(port, |a| a.port());
+            println!("marker read-only sharing on port {port}");
+            let _ = axum::serve(listener, router).await;
+        }
+        Err(e) => eprintln!("marker: could not bind share server on port {port}: {e}"),
     }
 }
 
@@ -378,5 +532,28 @@ mod tests {
         ] {
             assert!(super::asset_path(bad).is_none(), "{bad}");
         }
+    }
+
+    #[test]
+    fn share_links_are_persisted_and_resolve_only_to_their_file() {
+        let _guard = super::test_data("share-token");
+        *super::ADDR.lock().unwrap() = "127.0.0.1:29980".into();
+        *super::SHARE_PORT.lock().unwrap() = 29981;
+        let first = super::share_url("design").unwrap();
+        assert_eq!(first, super::share_url("design").unwrap());
+        let token = first.rsplit('/').next().unwrap();
+        assert_ne!(token, "design");
+        assert_eq!(super::shared_file_id(token).as_deref(), Some("design"));
+        assert!(super::shared_file_id("not-a-token").is_none());
+    }
+
+    #[test]
+    fn shared_page_renders_pages_and_uses_only_the_read_only_socket() {
+        let d = crate::doc::welcome_file("design");
+        let page = super::share_page(&d, "secret-token");
+        assert!(page.contains("Hello, World"));
+        assert!(page.contains("Read only"));
+        assert!(page.contains("/share-sync/secret-token"));
+        assert!(!page.contains("/sync/design"));
     }
 }

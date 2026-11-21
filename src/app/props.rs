@@ -14,7 +14,7 @@ use crate::{
     server,
 };
 use gpui_kit::component::{
-    ActiveTheme, Disableable, Selectable, Sizable,
+    ActiveTheme, Disableable, Selectable, Sizable, WindowExt,
     avatar::Avatar,
     button::{Button, ButtonVariants},
     color_picker::{ColorPicker, ColorPickerState},
@@ -24,9 +24,9 @@ use gpui_kit::component::{
     v_flex,
 };
 use gpui_kit::{
-    AnyElement, Context, Div, Entity, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, Window, assets::IconName as Lucide, div,
-    prelude::FluentBuilder, px,
+    AnyElement, ClipboardItem, Context, Div, Entity, InteractiveElement, IntoElement,
+    ParentElement, SharedString, StatefulInteractiveElement, Styled, Window,
+    assets::IconName as Lucide, div, prelude::FluentBuilder, px,
 };
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
@@ -554,6 +554,7 @@ pub fn right_panel(
 /// With nothing selected: the page's canvas color, and connecting outside agents.
 fn page_and_mcp(ws: &mut Workspace, window: &mut Window, cx: &mut Cx) -> impl IntoElement + use<> {
     let tab = ws.tab().unwrap();
+    let file = tab.file.clone();
     let i = tab.doc["pages"]
         .as_array()
         .and_then(|ps| ps.iter().position(|p| p["id"] == tab.page.as_str()))
@@ -584,11 +585,31 @@ fn page_and_mcp(ws: &mut Workspace, window: &mut Window, cx: &mut Cx) -> impl In
         )
         .child(
             section("MCP", None, cx).child(
-                Button::new("connect-agents")
-                    .xsmall()
-                    .w_full()
-                    .label("Connect more agents")
-                    .on_click(move |_, window, cx| super::connect::open(&entity, window, cx)),
+                v_flex()
+                    .gap_1()
+                    .child(
+                        Button::new("share-readonly")
+                            .xsmall()
+                            .w_full()
+                            .label("Share read-only")
+                            .on_click(move |_, window, cx| {
+                                if let Some(url) = server::share_url(&file) {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(url));
+                                    window.push_notification("Share link copied", cx);
+                                } else {
+                                    window.push_notification("Could not create share link", cx);
+                                }
+                            }),
+                    )
+                    .child(
+                        Button::new("connect-agents")
+                            .xsmall()
+                            .w_full()
+                            .label("Connect more agents")
+                            .on_click(move |_, window, cx| {
+                                super::connect::open(&entity, window, cx)
+                            }),
+                    ),
             ),
         )
 }
