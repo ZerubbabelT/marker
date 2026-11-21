@@ -3,7 +3,7 @@ use gpui_kit::{
     component::{
         WindowExt,
         button::{Button, ButtonVariants},
-        h_flex, v_flex,
+        v_flex,
     },
     div, px,
 };
@@ -47,31 +47,32 @@ pub(crate) fn is_newer(current: &str, latest: &str) -> bool {
 pub fn show(version: &str, url: &str, window: &mut Window, cx: &mut App) {
     let (version, url) = (version.to_string(), url.to_string());
     window.open_dialog(cx, move |dialog, _, _| {
-        let release_url = url.clone();
         dialog
-            .title("Update available")
+            .title("")
             .w(px(400.))
-            .child(v_flex().p_4().gap_3().child(div().text_sm().child(format!(
-                "Marker {version} is available. You are running {}.",
-                env!("CARGO_PKG_VERSION")
-            ))))
-            .footer(
-                h_flex()
-                    .w_full()
-                    .justify_end()
+            .child(
+                v_flex()
+                    .p_4()
                     .gap_2()
+                    .items_center()
                     .child(
-                        Button::new("later")
-                            .ghost()
-                            .label("Later")
-                            .on_click(|_, window, cx| window.close_dialog(cx)),
+                        div()
+                            .text_base()
+                            .child(format!("Current version: {}", env!("CARGO_PKG_VERSION"))),
                     )
                     .child(
-                        Button::new("release-notes")
-                            .primary()
-                            .label("Release notes")
-                            .on_click(move |_, _, cx| cx.open_url(&release_url)),
+                        div()
+                            .text_base()
+                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                            .child(format!("Update available: {version}")),
                     ),
+            )
+            .footer(
+                Button::new("update-now")
+                    .primary()
+                    .w_full()
+                    .label("Update now")
+                    .on_click(move |_, _, cx| cx.open_url(&url)),
             )
     });
 }
