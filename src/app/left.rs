@@ -468,6 +468,9 @@ fn layer_row(
     let kind = node_icon(tab, id);
     let linked = is_linked(tab, id);
     let text = tab.is_text(id);
+    let rain = tab
+        .working_alpha(id)
+        .map(|a| (a, super::canvas::rain_clock(), cx.reduce_motion()));
     let label = tab.doc["nodes"][id]["label"]
         .as_str()
         .unwrap_or("Layer")
@@ -519,12 +522,21 @@ fn layer_row(
                         .text_color(gpui_kit::white().opacity(0.5))
                         .child("Aa")
                 })
-                .when(!text, |d| {
+                .when(!text && rain.is_none(), |d| {
                     d.child(icon(kind).size(px(16.)).text_color(if linked {
                         hsla(COMPONENT)
                     } else {
                         ROW_ICON
                     }))
+                })
+                // An agent is working on this artboard: Paper's 3x2 rain in place of the icon.
+                .when_some(rain, |d, (a, t, still)| {
+                    d.h(px(16.)).items_center().child(h_flex().gap(px(3.)).children((0..3).map(|c| {
+                        v_flex().gap(px(3.)).children((0..2).map(|row| {
+                            let o = super::canvas::rain(id, c, row, t, still) * 0.6 * a;
+                            div().size(px(3.)).rounded_full().bg(gpui_kit::white().opacity(o))
+                        }))
+                    })))
                 }),
         )
         .group(SharedString::from(format!("row-{id}")))

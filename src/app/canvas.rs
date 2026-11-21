@@ -88,6 +88,92 @@ fn screen(cam: Cam, rect: Rect) -> Cam {
     }
 }
 
+/// Paper's "rain-dot-pulse" (copied from its CSS): lit, an eased fade from 18% of the cycle, dark from 60%.
+const PULSE: [(f32, f32); 15] = [
+    (0.0, 1.0),
+    (0.06, 0.999),
+    (0.12, 0.996),
+    (0.18, 0.967),
+    (0.21, 0.922),
+    (0.24, 0.835),
+    (0.27, 0.691),
+    (0.30, 0.5),
+    (0.33, 0.309),
+    (0.36, 0.165),
+    (0.39, 0.078),
+    (0.42, 0.033),
+    (0.48, 0.004),
+    (0.60, 0.0),
+    (1.0, 0.0),
+];
+
+/// Opacity of one dot in an agent's "working" rain at `t` seconds. Each column of `seed` gets its
+/// own 740-870 ms cycle and phase; lower rows trail by a fifth of it, so the light falls down.
+/// With reduced motion every dot holds still at 60%.
+pub fn rain(seed: &str, col: usize, row: usize, t: f32, still: bool) -> f32 {
+    if still {
+        return 0.6;
+    }
+    // splitmix64 of (seed, col): stable per column across frames.
+    let mut h = seed
+        .bytes()
+        .fold(col as u64 ^ 0x9E37_79B9_7F4A_7C15, |h, b| {
+            (h ^ b as u64).wrapping_mul(0x100_0000_01B3)
+        });
+    h = (h ^ (h >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    h = (h ^ (h >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    h ^= h >> 31;
+    let dur = 0.74 + 0.13 * ((h & 0xFFFF) as f32 / 65535.0);
+    let phase = ((h >> 16) & 0xFFFF) as f32 / 65535.0;
+    let p = (t / dur + phase - 0.2 * row as f32).rem_euclid(1.0);
+    let i = PULSE
+        .iter()
+        .position(|&(o, _)| o > p)
+        .unwrap_or(PULSE.len() - 1);
+    let ((o0, a0), (o1, a1)) = (PULSE[i - 1], PULSE[i]);
+    a0 + (a1 - a0) * (p - o0) / (o1 - o0)
+}
+
+/// Seconds on a clock shared by every rain, so the canvas and layers panel stay in step.
+pub fn rain_clock() -> f32 {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    START
+        .get_or_init(std::time::Instant::now)
+        .elapsed()
+        .as_secs_f32()
+}
+
+/// An agent at work on an artboard: an accent outline, and a strip of raining dots on the
+/// label row, right-aligned to the artboard's edge (Paper's "working" indicator).
+fn working(painter: &Painter, tab: &Tab, sc: Cam, id: &str, label: Rect, still: bool) {
+    let (Some(a), Some(art)) = (tab.working_alpha(id), tab.layout.rect(id)) else {
+        return;
+    };
+    let art = sc.to_screen(art);
+    painter.rect_stroke(
+        art,
+        0.0,
+        Stroke::new(1.5, ACCENT.gamma_multiply(0.9 * a)),
+        StrokeKind::Outside,
+    );
+    // 3 px dots on a 6 px pitch, two rows, as many columns as fit beside the label (max 40).
+    let cols = (((art.right() - label.right() - 12.0) / 6.0).floor() as usize).min(40);
+    if cols < 3 {
+        return;
+    }
+    let (t, cy) = (rain_clock(), label.center().y);
+    for c in 0..cols {
+        let x = art.right() - 1.5 - 6.0 * (cols - 1 - c) as f32;
+        for row in 0..2 {
+            let o = rain(id, c, row, t, still) * 0.8 * a;
+            if o > 0.01 {
+                let y = cy - 3.0 + 6.0 * row as f32;
+                painter.circle_filled(Pos2::new(x, y), 1.5, ACCENT.gamma_multiply(o));
+            }
+        }
+    }
+}
+
 /// Artboard name labels above each artboard: (id, rect on screen, text).
 fn labels(tab: &Tab, sc: Cam) -> Vec<(String, Rect, String)> {
     tab.layout
@@ -153,7 +239,13 @@ impl Workspace {
             },
             move |bounds, hitbox: Hitbox, window, cx| {
                 window.set_cursor_style(cursor, &hitbox);
-                let shapes = entity.read(cx).record_canvas(paint::rect(bounds));
+                let still = cx.reduce_motion();
+                let ws = entity.read(cx);
+                // Keep the agent's working rain moving (and fading out) until it's gone.
+                if !still && ws.tab().is_some_and(|t| t.is_working()) {
+                    window.request_animation_frame();
+                }
+                let shapes = ws.record_canvas(paint::rect(bounds), still);
                 painter.paint(shapes, window, cx);
                 canvas_events(&entity, &hitbox, window);
             },
@@ -868,7 +960,7 @@ impl Workspace {
     }
 
     /// Everything the canvas shows this frame, as shapes in window coordinates.
-    pub fn record_canvas(&self, rect: Rect) -> Vec<(Rect, Shape)> {
+    pub fn record_canvas(&self, rect: Rect, still: bool) -> Vec<(Rect, Shape)> {
         let Some(tab) = self.tab() else { return vec![] };
         let Some(cam) = tab.cam else { return vec![] };
         let sc = screen(cam, rect);
@@ -895,6 +987,7 @@ impl Workspace {
                     FontId::proportional(13.0),
                     col,
                 );
+                working(painter, tab, sc, &id, r, still);
             }
             overlays(painter, tab, sc, world, alt);
             super::comments::paint_pins(painter, tab, sc);
