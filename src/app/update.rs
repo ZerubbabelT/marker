@@ -47,6 +47,7 @@ pub(crate) fn is_newer(current: &str, latest: &str) -> bool {
 pub fn show(version: &str, url: &str, window: &mut Window, cx: &mut App) {
     let (version, url) = (version.to_string(), url.to_string());
     window.open_dialog(cx, move |dialog, _, _| {
+        let release_url = url.clone();
         dialog
             .title("")
             .w(px(400.))
@@ -72,7 +73,7 @@ pub fn show(version: &str, url: &str, window: &mut Window, cx: &mut App) {
                     .primary()
                     .w_full()
                     .label("Update now")
-                    .on_click(move |_, _, cx| cx.open_url(&url)),
+                    .on_click(move |_, _, cx| cx.open_url(&release_url)),
             )
     });
 }
