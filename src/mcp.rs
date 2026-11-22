@@ -85,6 +85,8 @@ fn respond(
             "serverInfo": { "name": "marker", "version": env!("CARGO_PKG_VERSION") },
             "instructions": "Design tool. A file has pages; artboards are Frames whose parent is a page. \
                 Nodes are CSS boxes: styles are camelCase CSS properties (numbers become px). \
+                Build layouts with flexbox (display:flex, flexDirection, gap, padding, flexWrap, flexGrow, width:'100%') \
+                so frames reflow when resized; use position:absolute only for overlapping decoration. \
                 Omit fileId to use the file open in the app."
         })),
         "ping" => Ok(json!({})),
@@ -193,7 +195,9 @@ pub fn tools() -> Value {
         ),
         tool(
             "write_html",
-            "Create nodes from HTML with inline styles (one artboard per top-level element when there is no parentId).",
+            "Create nodes from HTML with inline styles (one artboard per top-level element when there is no parentId). \
+             Lay out with flexbox (display:flex, gap, padding, flexWrap, flexGrow, width:'100%'), not absolute \
+             positions, so the design reflows when its frame is resized.",
             json!({ "html": { "type": "string" }, "parentId": { "type": "string" } }),
             &["html"]
         ),
