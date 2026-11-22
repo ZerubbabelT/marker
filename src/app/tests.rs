@@ -228,6 +228,29 @@ fn scrubbing_one_color_is_one_undo_step(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn undo_after_a_radius_drag_restores_the_old_radius(cx: &mut TestAppContext) {
+    let (ws, cx, _g, _rt) = open(cx, "gpui-radius-undo");
+    let before = style(&ws, cx, "hello", "borderRadius");
+    ws.update(cx, |w, cx| {
+        for v in [4.0, 9.0, 12.0] {
+            w.slide_radius("hello", v, false, cx);
+        }
+        w.slide_radius("hello", 12.0, true, cx);
+    });
+    assert_eq!(style(&ws, cx, "hello", "borderRadius"), json!(12.0));
+    // Something else, then undo both.
+    ws.update(cx, |w, cx| {
+        w.with_tab(cx, |t, s| {
+            t.set_style(s, "hello", "color", Some(json!("#444444")))
+        })
+    });
+    for _ in 0..2 {
+        ws.update(cx, |w, cx| w.with_tab(cx, |t, s| t.undo(s)));
+    }
+    assert_eq!(style(&ws, cx, "hello", "borderRadius"), before);
+}
+
+#[gpui_kit::test]
 fn an_agent_edit_shows_its_artboard_working(cx: &mut TestAppContext) {
     let (ws, cx, _g, _rt) = open(cx, "gpui-working");
     // An MCP client (sends as 0) edits a layer inside the "hello" artboard.
