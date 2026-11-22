@@ -1116,19 +1116,21 @@ pub fn galley(
         .and_then(|c| c.as_str())
         .and_then(|c| color(c, tokens))
         .unwrap_or(Color32::BLACK);
-    crate::text::layout(crate::text::Job {
+    // Shaped once at the layer's own size; zooming only scales it, so a pinch never reshapes.
+    let g = crate::text::layout(crate::text::Job {
         text: text.to_string(),
-        font: FontId::new(size * scale, family(weight(s))),
+        font: FontId::new(size, family(weight(s))),
         color: col.gamma_multiply(opacity),
-        line_height: line.map(|l| l * scale),
-        letter_spacing: spacing * scale,
-        wrap: wrap * scale,
+        line_height: line,
+        letter_spacing: spacing,
+        wrap,
         align: match s.get("textAlign").and_then(|v| v.as_str()) {
             Some("center") => Align::Center,
             Some("right" | "end") => Align::Max,
             _ => Align::Min,
         },
-    })
+    });
+    crate::text::scaled(&g, scale)
 }
 
 fn is_text(doc: &Value, id: &str) -> bool {
@@ -1933,6 +1935,23 @@ mod bench {
         layout.relayout_root(&doc, &root);
         println!("relayout one frame (resize step): {:?}", t.elapsed());
         let view = Rect::from_min_size(Pos2::ZERO, Vec2::new(1400.0, 900.0));
+        // A pinch: every frame is a zoom level never painted before.
+        let t = std::time::Instant::now();
+        for i in 0..20 {
+            let p = Painter::new(view);
+            let zoom = 0.05 * 1.07f32.powi(i);
+            paint(
+                &p,
+                &doc,
+                &layout,
+                Cam {
+                    origin: Vec2::splat(40.0),
+                    zoom,
+                },
+                None,
+            );
+        }
+        println!("pinch: {:?} per frame", t.elapsed() / 20);
         for zoom in [0.04, 0.25, 1.0] {
             for frame in 0..3 {
                 let p = Painter::new(view);
