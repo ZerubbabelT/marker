@@ -84,6 +84,7 @@ pub struct Image {
     pub rgba: image::RgbaImage,
 }
 
+#[derive(Clone)]
 pub enum Shape {
     Vec(Vec<Shape>),
     Rect {

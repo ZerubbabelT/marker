@@ -90,6 +90,7 @@ pub struct Job {
     pub align: Align,
 }
 
+#[derive(Clone, Copy)]
 pub struct Glyph {
     pub chr: char,
     /// From the row's left edge.
@@ -161,7 +162,91 @@ impl Galley {
 /// Inter's ascender + descender: CSS `line-height: normal`.
 const NORMAL: f32 = 1.2102;
 
+/// Shaping is the canvas's hottest path (every text layer, every frame and every relayout), so galleys are
+/// memoised by their whole job. ponytail: cleared wholesale when full; an LRU if zooming thrashes it.
 pub fn layout(job: Job) -> Arc<Galley> {
+    type Key = (String, [u32; 5], Color32, u8);
+    static CACHE: OnceLock<Mutex<std::collections::HashMap<Key, Arc<Galley>>>> = OnceLock::new();
+    let key: Key = (
+        job.text.clone(),
+        [
+            job.font.size.to_bits(),
+            job.line_height.map_or(u32::MAX, f32::to_bits),
+            job.letter_spacing.to_bits(),
+            job.wrap.to_bits(),
+            job.font.family.weight() | (matches!(job.font.family, FontFamily::Mono) as u32) << 16,
+        ],
+        job.color,
+        job.align as u8,
+    );
+    let cache = CACHE.get_or_init(Default::default);
+    if let Some(g) = cache.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
+        return g.clone();
+    }
+    let g = shape(job);
+    let mut c = cache.lock().unwrap_or_else(|e| e.into_inner());
+    if c.len() >= 50_000 {
+        c.clear();
+    }
+    c.insert(key, g.clone());
+    g
+}
+
+/// `g` at `scale`× its size: the same line breaks, every position and size scaled.
+pub fn scaled(g: &Arc<Galley>, scale: f32) -> Arc<Galley> {
+    if scale == 1.0 {
+        return g.clone();
+    }
+    // Keyed by the source galley's address; the entry holds the source alive, so the address can't be reused.
+    type Cache = std::collections::HashMap<(usize, u32), (Arc<Galley>, Arc<Galley>)>;
+    static CACHE: OnceLock<Mutex<Cache>> = OnceLock::new();
+    let key = (Arc::as_ptr(g) as usize, scale.to_bits());
+    let cache = CACHE.get_or_init(Default::default);
+    if let Some((_, s)) = cache.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
+        return s.clone();
+    }
+    let rows = g
+        .rows
+        .iter()
+        .map(|r| Row {
+            x: r.x * scale,
+            top: r.top * scale,
+            baseline: r.baseline * scale,
+            height: r.height * scale,
+            width: r.width * scale,
+            start: r.start,
+            glyphs: r
+                .glyphs
+                .iter()
+                .map(|gl| Glyph {
+                    x: gl.x * scale,
+                    ..*gl
+                })
+                .collect(),
+        })
+        .collect();
+    let s = Arc::new(Galley {
+        text: g.text.clone(),
+        font: FontId {
+            size: g.font.size * scale,
+            ..g.font
+        },
+        color: g.color,
+        letter_spacing: g.letter_spacing * scale,
+        align: g.align,
+        rows,
+        size: g.size * scale,
+    });
+    let mut c = cache.lock().unwrap_or_else(|e| e.into_inner());
+    // ponytail: cleared wholesale when full, like `layout`'s cache.
+    if c.len() >= 50_000 {
+        c.clear();
+    }
+    c.insert(key, (g.clone(), s.clone()));
+    s
+}
+
+fn shape(job: Job) -> Arc<Galley> {
     let size = job.font.size.max(0.1);
     let lh = job.line_height.unwrap_or(size * NORMAL).max(0.1);
     let mut fs = fonts();
@@ -265,5 +350,32 @@ mod tests {
         let (p, h) = two.caret(12); // the 'a' of "again"
         assert_eq!((p.y, h), (40.0, 20.0));
         assert_eq!(p.x, two.rows[2].x);
+    }
+
+    #[test]
+    fn scaling_matches_shaping_at_the_scaled_size() {
+        let job = |k: f32| Job {
+            text: "The quick brown fox jumps over the lazy dog".into(),
+            font: FontId::proportional(16.0 * k),
+            color: Color32::BLACK,
+            line_height: Some(20.0 * k),
+            letter_spacing: 0.5 * k,
+            wrap: 120.0 * k,
+            align: Align::Center,
+        };
+        for k in [0.25, 3.0] {
+            let (s, real) = (scaled(&layout(job(1.0)), k), layout(job(k)));
+            assert_eq!(s.rows.len(), real.rows.len(), "same line breaks at {k}");
+            assert_eq!(s.font.size, real.font.size);
+            for (a, b) in s.rows.iter().zip(&real.rows) {
+                assert!(
+                    (a.width - b.width).abs() <= 0.02 * b.width + 0.5,
+                    "{k}: {} vs {}",
+                    a.width,
+                    b.width
+                );
+                assert!((a.baseline - b.baseline).abs() <= 0.5, "{k}");
+            }
+        }
     }
 }

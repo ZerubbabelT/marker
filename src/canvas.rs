@@ -405,6 +405,19 @@ pub struct PageLayout {
     pub items: Vec<Item>,
     pub index: HashMap<String, usize>,
     preview_offsets: HashMap<String, Vec2>,
+    /// The last frame `paint` drew from this layout, replayed while the camera and view stay put (hover, cursor
+    /// moves, overlays). Anything that changes the layout drops it; a new layout starts without one.
+    frame: std::sync::Mutex<Option<Frame>>,
+}
+
+/// A recorded frame: drawn at `origin` over `area`, the view plus half a view of margin on every side, so a
+/// scroll that stays inside the margin only shifts it.
+struct Frame {
+    /// Zoom, view and hidden text: when any changes, the frame is redrawn.
+    key: ([u32; 5], Option<String>),
+    origin: Vec2,
+    area: Rect,
+    shapes: Vec<(Rect, Shape)>,
 }
 
 impl PageLayout {
@@ -415,6 +428,7 @@ impl PageLayout {
     /// Updates moved/selected subtrees without rebuilding the whole Taffy layout.
     /// The document layout is rebuilt after the gesture commits.
     pub fn preview_translate(&mut self, doc: &Value, ids: &[String], delta: Vec2) {
+        *self.frame.get_mut().unwrap_or_else(|e| e.into_inner()) = None;
         let mut preview: HashSet<String> = HashSet::new();
         let index = doc::child_index(doc);
         for id in ids {
@@ -443,6 +457,28 @@ impl PageLayout {
                 self.preview_offsets.insert(item.id.clone(), delta);
             }
         }
+    }
+
+    /// Re-lays out only the top-level layer `root` (e.g. while resizing inside it); the other top-level
+    /// layers can't be affected, since each is laid out on its own.
+    pub fn relayout_root(&mut self, doc: &Value, root: &str) {
+        let Some(&start) = self.index.get(root) else {
+            return;
+        };
+        let end = self.items[start + 1..]
+            .iter()
+            .position(|it| it.depth == 0)
+            .map_or(self.items.len(), |n| start + 1 + n);
+        let mut fresh = PageLayout::default();
+        layout_root(doc, &doc::child_index(doc), root, &mut fresh);
+        *self.frame.get_mut().unwrap_or_else(|e| e.into_inner()) = None;
+        self.items.splice(start..end, fresh.items);
+        self.index = self
+            .items
+            .iter()
+            .enumerate()
+            .map(|(i, it)| (it.id.clone(), i))
+            .collect();
     }
 
     /// The node's rotation and flips (identity when it has none).
@@ -1095,19 +1131,21 @@ pub fn galley(
         .and_then(|c| c.as_str())
         .and_then(|c| color(c, tokens))
         .unwrap_or(Color32::BLACK);
-    crate::text::layout(crate::text::Job {
+    // Shaped once at the layer's own size; zooming only scales it, so a pinch never reshapes.
+    let g = crate::text::layout(crate::text::Job {
         text: text.to_string(),
-        font: FontId::new(size * scale, family(weight(s))),
+        font: FontId::new(size, family(weight(s))),
         color: col.gamma_multiply(opacity),
-        line_height: line.map(|l| l * scale),
-        letter_spacing: spacing * scale,
-        wrap: wrap * scale,
+        line_height: line,
+        letter_spacing: spacing,
+        wrap,
         align: match s.get("textAlign").and_then(|v| v.as_str()) {
             Some("center") => Align::Center,
             Some("right" | "end") => Align::Max,
             _ => Align::Min,
         },
-    })
+    });
+    crate::text::scaled(&g, scale)
 }
 
 fn is_text(doc: &Value, id: &str) -> bool {
@@ -1195,15 +1233,22 @@ pub fn layout_page(doc: &Value, page: &str) -> PageLayout {
     let mut out = PageLayout::default();
     let kids = doc::child_index(doc);
     for root in kids.get(page).into_iter().flatten() {
-        let root = root.as_str();
-        if !visible(doc, &root) {
-            continue;
+        layout_root(doc, &kids, root, &mut out);
+    }
+    out
+}
+
+/// Lays out one top-level layer (each gets its own Taffy tree) and appends its subtree to `out`.
+fn layout_root(doc: &Value, kids: &HashMap<String, Vec<String>>, root: &str, out: &mut PageLayout) {
+    {
+        if !visible(doc, root) {
+            return;
         }
-        let tokens = tokens_for(doc, mode_of(doc, &root));
+        let tokens = tokens_for(doc, mode_of(doc, root));
         let mut tree: TaffyTree<String> = TaffyTree::new();
         let mut ids = HashMap::new();
-        let Some(node) = build(doc, &kids, root, true, &tokens, &mut tree, &mut ids) else {
-            continue;
+        let Some(node) = build(doc, kids, root, true, &tokens, &mut tree, &mut ids) else {
+            return;
         };
         let _ = tree.compute_layout_with_measure(
             node,
@@ -1245,7 +1290,7 @@ pub fn layout_page(doc: &Value, page: &str) -> PageLayout {
                 )
             },
         );
-        let s = styles(doc, &root);
+        let s = styles(doc, root);
         let origin = Vec2::new(
             s.get("left").and_then(num).unwrap_or(0.0),
             s.get("top").and_then(num).unwrap_or(0.0),
@@ -1261,10 +1306,9 @@ pub fn layout_page(doc: &Value, page: &str) -> PageLayout {
             0,
             1.0,
             Xf::ID,
-            &mut out,
+            out,
         );
     }
-    out
 }
 
 fn build(
@@ -1378,6 +1422,9 @@ fn radius(s: &Map<String, Value>, zoom: f32, rect: Rect) -> CornerRadius {
 }
 
 /// Paint the laid-out page. `hide_text` skips one text node (it's being edited in place).
+/// On-screen font size (px) below which text is drawn as bars, as Pencil does.
+const LOW_DETAIL_TEXT: f32 = 2.0;
+
 pub fn paint(
     painter: &Painter,
     doc: &Value,
@@ -1385,8 +1432,83 @@ pub fn paint(
     cam: Cam,
     hide_text: Option<&str>,
 ) {
+    let view = painter.clip_rect();
+    let key = (
+        [cam.zoom, view.min.x, view.min.y, view.max.x, view.max.y].map(f32::to_bits),
+        hide_text.map(str::to_string),
+    );
+    let mut frame = layout.frame.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(f) = frame.as_ref()
+        && f.key == key
+    {
+        let d = cam.origin - f.origin;
+        if f.area.contains_rect(view.translate(-d)) {
+            replay(painter, &f.shapes, d);
+            return;
+        }
+    }
+    let area = view.expand2(view.size() * 0.5);
+    let rec = Painter::new(area);
+    draw_items(&rec, doc, layout, cam, hide_text);
+    let shapes = rec.take();
+    replay(painter, &shapes, Vec2::ZERO);
+    *frame = Some(Frame {
+        key,
+        origin: cam.origin,
+        area,
+        shapes,
+    });
+}
+
+/// Paints recorded shapes shifted by `d`, clipped to the painter's view.
+fn replay(painter: &Painter, shapes: &[(Rect, Shape)], d: Vec2) {
+    let view = painter.clip_rect();
+    for (clip, shape) in shapes {
+        let clip = clip.translate(d);
+        if !view.intersects(clip) {
+            continue;
+        }
+        let mut shape = shape.clone();
+        if d != Vec2::ZERO {
+            shift(&mut shape, d);
+        }
+        painter.with_clip_rect(clip).add(shape);
+    }
+}
+
+fn shift(shape: &mut Shape, d: Vec2) {
+    match shape {
+        Shape::Vec(v) => v.iter_mut().for_each(|s| shift(s, d)),
+        Shape::Rect { rect, .. } | Shape::Shadow { rect, .. } | Shape::Image { rect, .. } => {
+            *rect = rect.translate(d)
+        }
+        Shape::Circle { center, .. } => *center += d,
+        Shape::Path { points, .. } => points.iter_mut().for_each(|p| *p += d),
+        Shape::Text { pos, .. } => *pos += d,
+    }
+}
+
+fn draw_items(
+    painter: &Painter,
+    doc: &Value,
+    layout: &PageLayout,
+    cam: Cam,
+    hide_text: Option<&str>,
+) {
+    let view = painter.clip_rect();
     let tokens = tokens(doc);
     for it in &layout.items {
+        // Off screen: its clip can't show anything. Plain boxes also cull by their own rect; turned layers,
+        // shadows, outlines and text can paint outside it.
+        let plain = it.xf == Xf::ID
+            && !it.styles.contains_key("boxShadow")
+            && !it.styles.contains_key("outline")
+            && doc["nodes"][it.id.as_str()]["textValue"].is_null();
+        if !view.intersects(cam.to_screen(it.clip))
+            || (plain && !view.intersects(cam.to_screen(it.rect)))
+        {
+            continue;
+        }
         let start = painter.len();
         paint_item(painter, doc, it, cam, hide_text, &tokens);
         if it.xf != Xf::ID {
@@ -1488,7 +1610,6 @@ fn paint_item(
     hide_text: Option<&str>,
     tokens: &Map<String, Value>,
 ) {
-    let tokens = tokens.clone();
     {
         let s = &it.styles;
         let rect = cam.to_screen(it.rect);
@@ -1497,12 +1618,12 @@ fn paint_item(
         let col = |k: &str| {
             s.get(k)
                 .and_then(|v| v.as_str())
-                .and_then(|c| color(c, &tokens))
+                .and_then(|c| color(c, tokens))
                 .map(|c| c.gamma_multiply(it.opacity))
         };
         if let Some(sh) = s.get("boxShadow").and_then(|v| v.as_str()) {
             let ([x, y, blur, spread], c) = shadow(sh);
-            if let Some(c) = color(&c, &tokens) {
+            if let Some(c) = color(&c, tokens) {
                 let z = cam.zoom;
                 p.add(Shape::Shadow {
                     rect: rect.translate(Vec2::new(x * z, y * z)).expand(spread * z),
@@ -1550,24 +1671,30 @@ fn paint_item(
                 }
             }
         }
-        paint_background_image(&p, s, rect, r, &tokens, it.opacity);
+        paint_background_image(&p, s, rect, r, tokens, it.opacity);
         if let Some(text) = doc["nodes"][it.id.as_str()]["textValue"].as_str()
             && hide_text != Some(it.id.as_str())
         {
-            let g = galley(
-                s,
-                text,
-                it.rect.width() + 0.5,
-                cam.zoom,
-                &tokens,
-                it.opacity,
-            );
+            let g = galley(s, text, it.rect.width() + 0.5, cam.zoom, tokens, it.opacity);
             let x = match g.align {
                 Align::Center => rect.center().x,
                 Align::Max => rect.right(),
                 Align::Min => rect.left(),
             };
-            p.galley(Pos2::new(x, rect.top()), g);
+            if g.font.size < LOW_DETAIL_TEXT {
+                // Unreadably small: one bar across each line's x-height instead of glyphs.
+                let k = g.font.size;
+                for row in g.rows.iter().filter(|r| r.width > 0.0) {
+                    let (x0, y) = (x + row.x, rect.top() + row.baseline);
+                    let bar = Rect::from_min_max(
+                        Pos2::new(x0, y - k * 0.45),
+                        Pos2::new(x0 + row.width, y - k * 0.2),
+                    );
+                    p.rect_filled(bar, 0.0, g.color);
+                }
+            } else {
+                p.galley(Pos2::new(x, rect.top()), g);
+            }
         }
         for (key, kind) in [
             ("border", StrokeKind::Inside),
@@ -1575,7 +1702,7 @@ fn paint_item(
         ] {
             if let Some(b) = s.get(key).and_then(|v| v.as_str()) {
                 let (w, c) = border(b);
-                if let Some(c) = color(&c, &tokens) {
+                if let Some(c) = color(&c, tokens) {
                     p.rect_stroke(
                         rect,
                         r,
@@ -1594,6 +1721,145 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn repainted_frames_replay_until_the_layout_moves() {
+        let doc = json!({
+            "nodes": { "a": { "styles": { "width": 10.0, "height": 10.0, "background": "#f00" } } },
+            "nodeRelationships": { "a": "p\0a" }
+        });
+        let mut layout = layout_page(&doc, "p");
+        let rects = |layout: &PageLayout| {
+            let p = crate::draw::Painter::new(Rect::from_min_size(Pos2::ZERO, Vec2::splat(100.0)));
+            paint(
+                &p,
+                &doc,
+                layout,
+                Cam {
+                    origin: Vec2::ZERO,
+                    zoom: 1.0,
+                },
+                None,
+            );
+            p.take()
+                .into_iter()
+                .filter_map(|(_, s)| match s {
+                    Shape::Rect { rect, .. } => Some(rect.min),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(rects(&layout), vec![Pos2::ZERO]);
+        assert_eq!(rects(&layout), vec![Pos2::ZERO], "replayed");
+        layout.preview_translate(&doc, &["a".to_string()], Vec2::new(5.0, 0.0));
+        assert_eq!(rects(&layout), vec![Pos2::new(5.0, 0.0)], "a move repaints");
+    }
+
+    #[test]
+    fn scrolling_shifts_the_recorded_frame_like_a_fresh_paint() {
+        let doc = json!({
+            "nodes": {
+                "a": { "styles": { "width": 300.0, "height": 900.0, "background": "#fff" } },
+                "t": { "textValue": "Hi", "styles": { "position": "absolute", "top": 500.0, "fontSize": 20.0 } },
+                "b": { "styles": { "left": 400.0, "top": 1200.0, "width": 50.0, "height": 50.0, "background": "#f00" } }
+            },
+            "nodeRelationships": { "a": "p\0a", "t": "a\0a", "b": "p\0b" }
+        });
+        let view = Rect::from_min_size(Pos2::new(10.0, 20.0), Vec2::new(600.0, 400.0));
+        let draw = |layout: &PageLayout, y: f32| {
+            let p = crate::draw::Painter::new(view);
+            paint(
+                &p,
+                &doc,
+                layout,
+                Cam {
+                    origin: Vec2::new(10.0, y),
+                    zoom: 1.0,
+                },
+                None,
+            );
+            let mut out: Vec<String> = p
+                .take()
+                .into_iter()
+                .map(|(clip, s)| {
+                    let at = match s {
+                        Shape::Rect { rect, .. } => rect.min,
+                        Shape::Text { pos, .. } => pos,
+                        _ => Pos2::ZERO,
+                    };
+                    format!("{clip:?} {at:?}")
+                })
+                .collect();
+            out.sort();
+            out
+        };
+        let scrolled = layout_page(&doc, "p");
+        for y in [20.0, -150.0, -400.0, -900.0] {
+            assert_eq!(
+                draw(&scrolled, y),
+                draw(&layout_page(&doc, "p"), y),
+                "scrolled to {y}"
+            );
+        }
+    }
+
+    #[test]
+    fn tiny_text_paints_as_bars() {
+        let doc = json!({
+            "nodes": { "t": { "textValue": "Hello world", "styles": { "fontSize": 16.0 } } },
+            "nodeRelationships": { "t": "p\0a" }
+        });
+        let layout = layout_page(&doc, "p");
+        let shapes = |zoom: f32| {
+            let p = crate::draw::Painter::new(Rect::from_min_size(Pos2::ZERO, Vec2::splat(500.0)));
+            paint(
+                &p,
+                &doc,
+                &layout,
+                Cam {
+                    origin: Vec2::ZERO,
+                    zoom,
+                },
+                None,
+            );
+            p.take().into_iter().map(|(_, s)| s).collect::<Vec<_>>()
+        };
+        assert!(
+            matches!(shapes(1.0)[..], [Shape::Text { .. }]),
+            "readable text keeps its glyphs"
+        );
+        assert!(
+            matches!(shapes(0.1)[..], [Shape::Rect { .. }]),
+            "1.6px text is one bar"
+        );
+    }
+
+    #[test]
+    fn relayout_root_matches_a_full_page_layout() {
+        let mut doc = json!({
+            "nodes": {
+                "a": { "styles": { "width": 100.0, "height": 50.0, "display": "flex" } },
+                "a1": { "styles": { "flexGrow": 1.0, "height": 10.0 } },
+                "b": { "styles": { "left": 300.0, "width": 40.0, "height": 40.0 } },
+                "b1": { "styles": { "width": 10.0, "height": 10.0 } }
+            },
+            "nodeRelationships": { "a": "p\0a", "a1": "a\0a", "b": "p\0b", "b1": "b\0a" }
+        });
+        let mut layout = layout_page(&doc, "p");
+        doc["nodes"]["a"]["styles"]["width"] = json!(240.0);
+        layout.relayout_root(&doc, "a");
+        let full = layout_page(&doc, "p");
+        let ids = |l: &PageLayout| l.items.iter().map(|i| i.id.clone()).collect::<Vec<_>>();
+        assert_eq!(ids(&layout), ids(&full));
+        for it in &full.items {
+            assert_eq!(layout.rect(&it.id), Some(it.rect), "{}", it.id);
+        }
+        assert_eq!(
+            layout.rect("a1").unwrap().width(),
+            240.0,
+            "the child reflowed"
+        );
+    }
+
+    #[test]
     fn page_layout_preview_translate_is_lightweight_and_includes_descendants() {
         let doc = json!({
             "nodes": { "a": {}, "b": {}, "c": {} },
@@ -1609,6 +1875,7 @@ mod tests {
                 ("c".to_string(), 2),
             ]),
             preview_offsets: HashMap::new(),
+            frame: Default::default(),
             items: vec![
                 Item {
                     id: "a".to_string(),
@@ -1850,5 +2117,78 @@ mod tests {
             background_image(s.as_object().unwrap()),
             Some("linear-gradient(red, blue)")
         );
+    }
+}
+
+#[cfg(test)]
+mod bench {
+    use super::*;
+    use crate::draw::Painter;
+
+    /// `MARKER_BENCH=doc.json cargo test --release bench_paint -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn bench_paint() {
+        let path = std::env::var("MARKER_BENCH").unwrap();
+        let doc: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let t = std::time::Instant::now();
+        let mut layout = layout_page(&doc, "page-1");
+        println!("layout: {:?} ({} items)", t.elapsed(), layout.items.len());
+        let t = std::time::Instant::now();
+        let _ = layout_page(&doc, "page-1");
+        println!("relayout page (warm): {:?}", t.elapsed());
+        let root = layout.items[0].id.clone();
+        let t = std::time::Instant::now();
+        layout.relayout_root(&doc, &root);
+        println!("relayout one frame (resize step): {:?}", t.elapsed());
+        let view = Rect::from_min_size(Pos2::ZERO, Vec2::new(1400.0, 900.0));
+        // A pinch: every frame is a zoom level never painted before.
+        let t = std::time::Instant::now();
+        for i in 0..20 {
+            let p = Painter::new(view);
+            let zoom = 0.05 * 1.07f32.powi(i);
+            paint(
+                &p,
+                &doc,
+                &layout,
+                Cam {
+                    origin: Vec2::splat(40.0),
+                    zoom,
+                },
+                None,
+            );
+        }
+        println!("pinch: {:?} per frame", t.elapsed() / 20);
+        // Scrolling: the camera pans 20px a frame.
+        for zoom in [0.04, 0.25, 1.0] {
+            let t = std::time::Instant::now();
+            for i in 0..60 {
+                let p = Painter::new(view);
+                let origin = Vec2::new(40.0, 40.0 - 20.0 * i as f32);
+                paint(&p, &doc, &layout, Cam { origin, zoom }, None);
+            }
+            println!("scroll at {zoom}: {:?} per frame", t.elapsed() / 60);
+        }
+        for zoom in [0.04, 0.25, 1.0] {
+            for frame in 0..3 {
+                let p = Painter::new(view);
+                let t = std::time::Instant::now();
+                paint(
+                    &p,
+                    &doc,
+                    &layout,
+                    Cam {
+                        origin: Vec2::splat(40.0),
+                        zoom,
+                    },
+                    None,
+                );
+                println!(
+                    "zoom {zoom} frame {frame}: {:?} ({} shapes)",
+                    t.elapsed(),
+                    p.take().len()
+                );
+            }
+        }
     }
 }

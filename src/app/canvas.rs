@@ -668,9 +668,15 @@ impl Workspace {
                     n["left"] = json!((r.min.x - base.x).round());
                     n["top"] = json!((r.min.y - base.y).round());
                 }
-                // Resizing can reflow descendants and clips; pure moves stay on the cheap preview path.
+                // Resizing can reflow descendants and clips, but only inside its own top-level frame;
+                // pure moves stay on the cheap preview path.
+                let mut root = id;
+                while let Some(p) = canvas::parent_of(&tab.doc, &root).filter(|p| *p != tab.page) {
+                    root = p;
+                }
                 tab.rev += 1;
-                tab.ensure_layout();
+                tab.layout.relayout_root(&tab.doc, &root);
+                tab.layout_key = Some((tab.rev, tab.page.clone()));
             }
             Drag::Create { .. } | Drag::Reorder { .. } => {}
         }
