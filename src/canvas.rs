@@ -410,8 +410,15 @@ pub struct PageLayout {
     frame: std::sync::Mutex<Option<Frame>>,
 }
 
-type FrameKey = ([u32; 7], Option<String>);
-type Frame = (FrameKey, Vec<(Rect, Shape)>);
+/// A recorded frame: drawn at `origin` over `area`, the view plus half a view of margin on every side, so a
+/// scroll that stays inside the margin only shifts it.
+struct Frame {
+    /// Zoom, view and hidden text: when any changes, the frame is redrawn.
+    key: ([u32; 5], Option<String>),
+    origin: Vec2,
+    area: Rect,
+    shapes: Vec<(Rect, Shape)>,
+}
 
 impl PageLayout {
     pub fn rect(&self, id: &str) -> Option<Rect> {
@@ -1426,27 +1433,69 @@ pub fn paint(
     hide_text: Option<&str>,
 ) {
     let view = painter.clip_rect();
-    let key: FrameKey = (
-        [
-            cam.origin.x,
-            cam.origin.y,
-            cam.zoom,
-            view.min.x,
-            view.min.y,
-            view.max.x,
-            view.max.y,
-        ]
-        .map(f32::to_bits),
+    let key = (
+        [cam.zoom, view.min.x, view.min.y, view.max.x, view.max.y].map(f32::to_bits),
         hide_text.map(str::to_string),
     );
     let mut frame = layout.frame.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((k, shapes)) = frame.as_ref()
-        && *k == key
+    if let Some(f) = frame.as_ref()
+        && f.key == key
     {
-        painter.append(shapes);
-        return;
+        let d = cam.origin - f.origin;
+        if f.area.contains_rect(view.translate(-d)) {
+            replay(painter, &f.shapes, d);
+            return;
+        }
     }
-    let first = painter.len();
+    let area = view.expand2(view.size() * 0.5);
+    let rec = Painter::new(area);
+    draw_items(&rec, doc, layout, cam, hide_text);
+    let shapes = rec.take();
+    replay(painter, &shapes, Vec2::ZERO);
+    *frame = Some(Frame {
+        key,
+        origin: cam.origin,
+        area,
+        shapes,
+    });
+}
+
+/// Paints recorded shapes shifted by `d`, clipped to the painter's view.
+fn replay(painter: &Painter, shapes: &[(Rect, Shape)], d: Vec2) {
+    let view = painter.clip_rect();
+    for (clip, shape) in shapes {
+        let clip = clip.translate(d);
+        if !view.intersects(clip) {
+            continue;
+        }
+        let mut shape = shape.clone();
+        if d != Vec2::ZERO {
+            shift(&mut shape, d);
+        }
+        painter.with_clip_rect(clip).add(shape);
+    }
+}
+
+fn shift(shape: &mut Shape, d: Vec2) {
+    match shape {
+        Shape::Vec(v) => v.iter_mut().for_each(|s| shift(s, d)),
+        Shape::Rect { rect, .. } | Shape::Shadow { rect, .. } | Shape::Image { rect, .. } => {
+            *rect = rect.translate(d)
+        }
+        Shape::Circle { center, .. } => *center += d,
+        Shape::Path { points, .. } => points.iter_mut().for_each(|p| *p += d),
+        Shape::Text { pos, .. } => *pos += d,
+    }
+}
+
+fn draw_items(
+    painter: &Painter,
+    doc: &Value,
+    layout: &PageLayout,
+    cam: Cam,
+    hide_text: Option<&str>,
+) {
+    let view = painter.clip_rect();
     let tokens = tokens(doc);
     for it in &layout.items {
         // Off screen: its clip can't show anything. Plain boxes also cull by their own rect; turned layers,
@@ -1467,7 +1516,6 @@ pub fn paint(
             painter.edit_from(start, |s| transform_shape(s, &m));
         }
     }
-    *frame = Some((key, painter.copy_from(first)));
 }
 
 /// Map a painted shape through `m`. Quads become polygons; text turns with it (it can't mirror);
@@ -1703,6 +1751,54 @@ mod tests {
         assert_eq!(rects(&layout), vec![Pos2::ZERO], "replayed");
         layout.preview_translate(&doc, &["a".to_string()], Vec2::new(5.0, 0.0));
         assert_eq!(rects(&layout), vec![Pos2::new(5.0, 0.0)], "a move repaints");
+    }
+
+    #[test]
+    fn scrolling_shifts_the_recorded_frame_like_a_fresh_paint() {
+        let doc = json!({
+            "nodes": {
+                "a": { "styles": { "width": 300.0, "height": 900.0, "background": "#fff" } },
+                "t": { "textValue": "Hi", "styles": { "position": "absolute", "top": 500.0, "fontSize": 20.0 } },
+                "b": { "styles": { "left": 400.0, "top": 1200.0, "width": 50.0, "height": 50.0, "background": "#f00" } }
+            },
+            "nodeRelationships": { "a": "p\0a", "t": "a\0a", "b": "p\0b" }
+        });
+        let view = Rect::from_min_size(Pos2::new(10.0, 20.0), Vec2::new(600.0, 400.0));
+        let draw = |layout: &PageLayout, y: f32| {
+            let p = crate::draw::Painter::new(view);
+            paint(
+                &p,
+                &doc,
+                layout,
+                Cam {
+                    origin: Vec2::new(10.0, y),
+                    zoom: 1.0,
+                },
+                None,
+            );
+            let mut out: Vec<String> = p
+                .take()
+                .into_iter()
+                .map(|(clip, s)| {
+                    let at = match s {
+                        Shape::Rect { rect, .. } => rect.min,
+                        Shape::Text { pos, .. } => pos,
+                        _ => Pos2::ZERO,
+                    };
+                    format!("{clip:?} {at:?}")
+                })
+                .collect();
+            out.sort();
+            out
+        };
+        let scrolled = layout_page(&doc, "p");
+        for y in [20.0, -150.0, -400.0, -900.0] {
+            assert_eq!(
+                draw(&scrolled, y),
+                draw(&layout_page(&doc, "p"), y),
+                "scrolled to {y}"
+            );
+        }
     }
 
     #[test]
@@ -2063,6 +2159,16 @@ mod bench {
             );
         }
         println!("pinch: {:?} per frame", t.elapsed() / 20);
+        // Scrolling: the camera pans 20px a frame.
+        for zoom in [0.04, 0.25, 1.0] {
+            let t = std::time::Instant::now();
+            for i in 0..60 {
+                let p = Painter::new(view);
+                let origin = Vec2::new(40.0, 40.0 - 20.0 * i as f32);
+                paint(&p, &doc, &layout, Cam { origin, zoom }, None);
+            }
+            println!("scroll at {zoom}: {:?} per frame", t.elapsed() / 60);
+        }
         for zoom in [0.04, 0.25, 1.0] {
             for frame in 0..3 {
                 let p = Painter::new(view);

@@ -220,13 +220,6 @@ impl Painter {
             .iter_mut()
             .for_each(|(_, s)| f(s));
     }
-    /// Copies of what was painted from `start` on, with their clips (to replay with `append`).
-    pub fn copy_from(&self, start: usize) -> Vec<(Rect, Shape)> {
-        self.list.borrow()[start..].to_vec()
-    }
-    pub fn append(&self, shapes: &[(Rect, Shape)]) {
-        self.list.borrow_mut().extend_from_slice(shapes);
-    }
     pub fn take(&self) -> Vec<(Rect, Shape)> {
         std::mem::take(&mut self.list.borrow_mut())
     }
