@@ -504,7 +504,7 @@ fn call_text(app: &App, from: u64, name: &str, a: &Value) -> Result<String, Stri
             let all = a["includeResolved"].as_bool().unwrap_or(false);
             let list: Vec<Value> = d["comments"].as_object().into_iter().flatten()
                 .filter(|(_, c)| all || c["resolved"] != true)
-                .map(|(id, c)| json!({ "id": id, "text": c["text"], "pageId": c["page"], "nodeId": c["node"],
+                .map(|(id, c)| json!({ "id": id, "text": c["text"], "author": c["author"].as_str().unwrap_or("You"), "pageId": c["page"], "nodeId": c["node"],
                     "nodeName": c["node"].as_str().map(|n| d["nodes"][n]["label"].clone()), "resolved": c["resolved"] }))
                 .collect();
             return Ok(json!({ "fileId": file, "threads": list }).to_string());
