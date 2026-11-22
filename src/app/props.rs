@@ -206,6 +206,24 @@ impl Workspace {
         self.with_tab(cx, |t, s| t.set_style(s, &id, &key, value));
     }
 
+    /// The radius slider previews in the doc while dragging and commits once on release, undoing
+    /// to the value from before the drag (not the last preview).
+    pub(super) fn slide_radius(&mut self, id: &str, v: f32, done: bool, cx: &mut Cx) {
+        if self.slide_base.is_none() {
+            self.slide_base = self.tab().map(|t| t.doc.clone());
+        }
+        let Some(t) = self.tab_mut() else { return };
+        if !done {
+            t.doc["nodes"][id]["styles"]["borderRadius"] = json!(v);
+            t.changed();
+            cx.notify();
+            return;
+        }
+        let base = self.slide_base.take();
+        let edit = json!({ "type": "add", "path": format!("/nodes/{id}/styles/borderRadius"), "value": v });
+        self.with_tab(cx, |t, s| t.commit_from(s, base, vec![edit]));
+    }
+
     fn commit(&mut self, edits: Vec<Value>, cx: &mut Cx) {
         self.with_tab(cx, |t, s| t.commit(s, edits));
     }
@@ -912,13 +930,7 @@ fn properties(
         let r0 = s.get("borderRadius").and_then(canvas::num).unwrap_or(0.0);
         let (slider, moved) = ws.slider(&format!("{id}:radius"), r0, max, window, cx);
         if let Some((v, done)) = moved {
-            if done {
-                ws.set(id, "borderRadius", Some(json!(v.round())), cx);
-            } else if let Some(t) = ws.tab_mut() {
-                t.doc["nodes"][id]["styles"]["borderRadius"] = json!(v.round());
-                t.changed();
-                cx.notify();
-            }
+            ws.slide_radius(id, v.round(), done, cx);
         }
         col = col.child(
             section("Radius", None, cx).child(

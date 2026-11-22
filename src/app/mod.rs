@@ -189,6 +189,8 @@ pub struct Workspace {
     /// Sliders by key, and the value each last moved to (true once released).
     sliders: HashMap<String, Entity<gpui_kit::component::slider::SliderState>>,
     slid: HashMap<String, (f32, bool)>,
+    /// The doc before the current slider drag, so its undo step restores the pre-drag value.
+    slide_base: Option<Value>,
     agent: agent::AgentPanel,
     /// The agent picked in the Connect your agent dialog.
     connect_agent: usize,
@@ -253,6 +255,7 @@ impl Workspace {
             picked: HashMap::new(),
             sliders: HashMap::new(),
             slid: HashMap::new(),
+            slide_base: None,
             agent,
             connect_agent: 0,
             connect_manual: false,
