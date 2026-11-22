@@ -574,6 +574,7 @@ fn page_and_mcp(ws: &mut Workspace, window: &mut Window, cx: &mut Cx) -> impl In
         );
     }
     let entity = cx.entity();
+    let reset_file = file.clone();
     v_flex()
         .child(
             section("Page", None, cx).child(
@@ -601,6 +602,23 @@ fn page_and_mcp(ws: &mut Workspace, window: &mut Window, cx: &mut Cx) -> impl In
                                 }
                             }),
                     )
+                    .child({
+                        let file = reset_file.clone();
+                        Button::new("share-reset")
+                            .xsmall()
+                            .w_full()
+                            .ghost()
+                            .label("Reset share link")
+                            .tooltip("Old links stop working; the next share makes a new one")
+                            .on_click(move |_, window, cx| {
+                                let msg = if server::reset_share(&file) {
+                                    "Old share links no longer work"
+                                } else {
+                                    "This file has no share link yet"
+                                };
+                                window.push_notification(msg, cx);
+                            })
+                    })
                     .child(
                         Button::new("connect-agents")
                             .xsmall()

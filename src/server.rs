@@ -307,8 +307,8 @@ async fn export_html(
     Html(doc::to_html(&app.doc(&file_id), &node_id)).into_response()
 }
 
-/// Stable, unguessable link for read-only viewing on this server.
-pub fn share_url(file_id: &str) -> Option<String> {
+/// The file's share token: unguessable, and the same every time until `reset_share`.
+fn share_token(file_id: &str) -> Option<String> {
     if !valid_id(file_id) {
         return None;
     }
@@ -317,9 +317,23 @@ pub fn share_url(file_id: &str) -> Option<String> {
     let path = dir.join(format!("{file_id}.txt"));
     let token = std::fs::read_to_string(&path)
         .ok()
-        .filter(|s| uuid::Uuid::parse_str(s.trim()).is_ok())
+        .map(|s| s.trim().to_string())
+        .filter(|s| uuid::Uuid::parse_str(s).is_ok())
         .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
     std::fs::write(path, &token).ok()?;
+    Some(token)
+}
+
+/// Stops every link to the file (local and public); the next share makes a new one.
+// ponytail: viewers already connected keep their live socket until they reload.
+pub fn reset_share(file_id: &str) -> bool {
+    valid_id(file_id)
+        && std::fs::remove_file(data_dir().join("shares").join(format!("{file_id}.txt"))).is_ok()
+}
+
+/// Link for read-only viewing on the local network.
+pub fn share_url(file_id: &str) -> Option<String> {
+    let token = share_token(file_id)?;
     let port = *SHARE_PORT.lock().ok()?;
     if port == 0 {
         return None;
@@ -579,6 +593,12 @@ mod tests {
         assert_ne!(token, "design");
         assert_eq!(super::shared_file_id(token).as_deref(), Some("design"));
         assert!(super::shared_file_id("not-a-token").is_none());
+        // Resetting kills the old link and the next share gets a new one.
+        assert!(super::reset_share("design"));
+        assert!(super::shared_file_id(token).is_none());
+        let next = super::share_url("design").unwrap();
+        assert_ne!(next, first);
+        assert!(!super::reset_share("../design"));
     }
 
     #[test]
