@@ -1533,8 +1533,32 @@ const ICONS: &[(&str, &[u8])] = &[
         include_bytes!("../../assets/icons/mk-chevron-down.svg"),
     ),
     (
-        "icons/mk-chevron-right.svg",
-        include_bytes!("../../assets/icons/mk-chevron-right.svg"),
+        "icons/mk-caret-down.svg",
+        include_bytes!("../../assets/icons/mk-caret-down.svg"),
+    ),
+    (
+        "icons/mk-caret-right.svg",
+        include_bytes!("../../assets/icons/mk-caret-right.svg"),
+    ),
+    (
+        "icons/mk-layer-artboard.svg",
+        include_bytes!("../../assets/icons/mk-layer-artboard.svg"),
+    ),
+    (
+        "icons/mk-layer-box.svg",
+        include_bytes!("../../assets/icons/mk-layer-box.svg"),
+    ),
+    (
+        "icons/mk-layer-column.svg",
+        include_bytes!("../../assets/icons/mk-layer-column.svg"),
+    ),
+    (
+        "icons/mk-layer-row.svg",
+        include_bytes!("../../assets/icons/mk-layer-row.svg"),
+    ),
+    (
+        "icons/mk-layer-text.svg",
+        include_bytes!("../../assets/icons/mk-layer-text.svg"),
     ),
     (
         "icons/mk-file-tab.svg",
