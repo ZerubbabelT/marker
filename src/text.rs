@@ -161,7 +161,37 @@ impl Galley {
 /// Inter's ascender + descender: CSS `line-height: normal`.
 const NORMAL: f32 = 1.2102;
 
+/// Shaping is the canvas's hottest path (every text layer, every frame and every relayout), so galleys are
+/// memoised by their whole job. ponytail: cleared wholesale when full; an LRU if zooming thrashes it.
 pub fn layout(job: Job) -> Arc<Galley> {
+    type Key = (String, [u32; 5], Color32, u8);
+    static CACHE: OnceLock<Mutex<std::collections::HashMap<Key, Arc<Galley>>>> = OnceLock::new();
+    let key: Key = (
+        job.text.clone(),
+        [
+            job.font.size.to_bits(),
+            job.line_height.map_or(u32::MAX, f32::to_bits),
+            job.letter_spacing.to_bits(),
+            job.wrap.to_bits(),
+            job.font.family.weight() | (matches!(job.font.family, FontFamily::Mono) as u32) << 16,
+        ],
+        job.color,
+        job.align as u8,
+    );
+    let cache = CACHE.get_or_init(Default::default);
+    if let Some(g) = cache.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
+        return g.clone();
+    }
+    let g = shape(job);
+    let mut c = cache.lock().unwrap_or_else(|e| e.into_inner());
+    if c.len() >= 50_000 {
+        c.clear();
+    }
+    c.insert(key, g.clone());
+    g
+}
+
+fn shape(job: Job) -> Arc<Galley> {
     let size = job.font.size.max(0.1);
     let lh = job.line_height.unwrap_or(size * NORMAL).max(0.1);
     let mut fs = fonts();

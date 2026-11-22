@@ -445,6 +445,27 @@ impl PageLayout {
         }
     }
 
+    /// Re-lays out only the top-level layer `root` (e.g. while resizing inside it); the other top-level
+    /// layers can't be affected, since each is laid out on its own.
+    pub fn relayout_root(&mut self, doc: &Value, root: &str) {
+        let Some(&start) = self.index.get(root) else {
+            return;
+        };
+        let end = self.items[start + 1..]
+            .iter()
+            .position(|it| it.depth == 0)
+            .map_or(self.items.len(), |n| start + 1 + n);
+        let mut fresh = PageLayout::default();
+        layout_root(doc, &doc::child_index(doc), root, &mut fresh);
+        self.items.splice(start..end, fresh.items);
+        self.index = self
+            .items
+            .iter()
+            .enumerate()
+            .map(|(i, it)| (it.id.clone(), i))
+            .collect();
+    }
+
     /// The node's rotation and flips (identity when it has none).
     pub fn xf(&self, id: &str) -> Xf {
         self.index.get(id).map_or(Xf::ID, |&i| self.items[i].xf)
@@ -1195,15 +1216,22 @@ pub fn layout_page(doc: &Value, page: &str) -> PageLayout {
     let mut out = PageLayout::default();
     let kids = doc::child_index(doc);
     for root in kids.get(page).into_iter().flatten() {
-        let root = root.as_str();
-        if !visible(doc, &root) {
-            continue;
+        layout_root(doc, &kids, root, &mut out);
+    }
+    out
+}
+
+/// Lays out one top-level layer (each gets its own Taffy tree) and appends its subtree to `out`.
+fn layout_root(doc: &Value, kids: &HashMap<String, Vec<String>>, root: &str, out: &mut PageLayout) {
+    {
+        if !visible(doc, root) {
+            return;
         }
-        let tokens = tokens_for(doc, mode_of(doc, &root));
+        let tokens = tokens_for(doc, mode_of(doc, root));
         let mut tree: TaffyTree<String> = TaffyTree::new();
         let mut ids = HashMap::new();
-        let Some(node) = build(doc, &kids, root, true, &tokens, &mut tree, &mut ids) else {
-            continue;
+        let Some(node) = build(doc, kids, root, true, &tokens, &mut tree, &mut ids) else {
+            return;
         };
         let _ = tree.compute_layout_with_measure(
             node,
@@ -1245,7 +1273,7 @@ pub fn layout_page(doc: &Value, page: &str) -> PageLayout {
                 )
             },
         );
-        let s = styles(doc, &root);
+        let s = styles(doc, root);
         let origin = Vec2::new(
             s.get("left").and_then(num).unwrap_or(0.0),
             s.get("top").and_then(num).unwrap_or(0.0),
@@ -1261,10 +1289,9 @@ pub fn layout_page(doc: &Value, page: &str) -> PageLayout {
             0,
             1.0,
             Xf::ID,
-            &mut out,
+            out,
         );
     }
-    out
 }
 
 fn build(
@@ -1386,7 +1413,19 @@ pub fn paint(
     hide_text: Option<&str>,
 ) {
     let tokens = tokens(doc);
+    let view = painter.clip_rect();
     for it in &layout.items {
+        // Off screen: its clip can't show anything. Plain boxes also cull by their own rect; turned layers,
+        // shadows, outlines and text can paint outside it.
+        let plain = it.xf == Xf::ID
+            && !it.styles.contains_key("boxShadow")
+            && !it.styles.contains_key("outline")
+            && doc["nodes"][it.id.as_str()]["textValue"].is_null();
+        if !view.intersects(cam.to_screen(it.clip))
+            || (plain && !view.intersects(cam.to_screen(it.rect)))
+        {
+            continue;
+        }
         let start = painter.len();
         paint_item(painter, doc, it, cam, hide_text, &tokens);
         if it.xf != Xf::ID {
@@ -1488,7 +1527,6 @@ fn paint_item(
     hide_text: Option<&str>,
     tokens: &Map<String, Value>,
 ) {
-    let tokens = tokens.clone();
     {
         let s = &it.styles;
         let rect = cam.to_screen(it.rect);
@@ -1497,12 +1535,12 @@ fn paint_item(
         let col = |k: &str| {
             s.get(k)
                 .and_then(|v| v.as_str())
-                .and_then(|c| color(c, &tokens))
+                .and_then(|c| color(c, tokens))
                 .map(|c| c.gamma_multiply(it.opacity))
         };
         if let Some(sh) = s.get("boxShadow").and_then(|v| v.as_str()) {
             let ([x, y, blur, spread], c) = shadow(sh);
-            if let Some(c) = color(&c, &tokens) {
+            if let Some(c) = color(&c, tokens) {
                 let z = cam.zoom;
                 p.add(Shape::Shadow {
                     rect: rect.translate(Vec2::new(x * z, y * z)).expand(spread * z),
@@ -1550,18 +1588,11 @@ fn paint_item(
                 }
             }
         }
-        paint_background_image(&p, s, rect, r, &tokens, it.opacity);
+        paint_background_image(&p, s, rect, r, tokens, it.opacity);
         if let Some(text) = doc["nodes"][it.id.as_str()]["textValue"].as_str()
             && hide_text != Some(it.id.as_str())
         {
-            let g = galley(
-                s,
-                text,
-                it.rect.width() + 0.5,
-                cam.zoom,
-                &tokens,
-                it.opacity,
-            );
+            let g = galley(s, text, it.rect.width() + 0.5, cam.zoom, tokens, it.opacity);
             let x = match g.align {
                 Align::Center => rect.center().x,
                 Align::Max => rect.right(),
@@ -1575,7 +1606,7 @@ fn paint_item(
         ] {
             if let Some(b) = s.get(key).and_then(|v| v.as_str()) {
                 let (w, c) = border(b);
-                if let Some(c) = color(&c, &tokens) {
+                if let Some(c) = color(&c, tokens) {
                     p.rect_stroke(
                         rect,
                         r,
@@ -1592,6 +1623,33 @@ fn paint_item(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn relayout_root_matches_a_full_page_layout() {
+        let mut doc = json!({
+            "nodes": {
+                "a": { "styles": { "width": 100.0, "height": 50.0, "display": "flex" } },
+                "a1": { "styles": { "flexGrow": 1.0, "height": 10.0 } },
+                "b": { "styles": { "left": 300.0, "width": 40.0, "height": 40.0 } },
+                "b1": { "styles": { "width": 10.0, "height": 10.0 } }
+            },
+            "nodeRelationships": { "a": "p\0a", "a1": "a\0a", "b": "p\0b", "b1": "b\0a" }
+        });
+        let mut layout = layout_page(&doc, "p");
+        doc["nodes"]["a"]["styles"]["width"] = json!(240.0);
+        layout.relayout_root(&doc, "a");
+        let full = layout_page(&doc, "p");
+        let ids = |l: &PageLayout| l.items.iter().map(|i| i.id.clone()).collect::<Vec<_>>();
+        assert_eq!(ids(&layout), ids(&full));
+        for it in &full.items {
+            assert_eq!(layout.rect(&it.id), Some(it.rect), "{}", it.id);
+        }
+        assert_eq!(
+            layout.rect("a1").unwrap().width(),
+            240.0,
+            "the child reflowed"
+        );
+    }
 
     #[test]
     fn page_layout_preview_translate_is_lightweight_and_includes_descendants() {
@@ -1850,5 +1908,51 @@ mod tests {
             background_image(s.as_object().unwrap()),
             Some("linear-gradient(red, blue)")
         );
+    }
+}
+
+#[cfg(test)]
+mod bench {
+    use super::*;
+    use crate::draw::Painter;
+
+    /// `MARKER_BENCH=doc.json cargo test --release bench_paint -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn bench_paint() {
+        let path = std::env::var("MARKER_BENCH").unwrap();
+        let doc: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let t = std::time::Instant::now();
+        let mut layout = layout_page(&doc, "page-1");
+        println!("layout: {:?} ({} items)", t.elapsed(), layout.items.len());
+        let t = std::time::Instant::now();
+        let _ = layout_page(&doc, "page-1");
+        println!("relayout page (warm): {:?}", t.elapsed());
+        let root = layout.items[0].id.clone();
+        let t = std::time::Instant::now();
+        layout.relayout_root(&doc, &root);
+        println!("relayout one frame (resize step): {:?}", t.elapsed());
+        let view = Rect::from_min_size(Pos2::ZERO, Vec2::new(1400.0, 900.0));
+        for zoom in [0.04, 0.25, 1.0] {
+            for frame in 0..3 {
+                let p = Painter::new(view);
+                let t = std::time::Instant::now();
+                paint(
+                    &p,
+                    &doc,
+                    &layout,
+                    Cam {
+                        origin: Vec2::splat(40.0),
+                        zoom,
+                    },
+                    None,
+                );
+                println!(
+                    "zoom {zoom} frame {frame}: {:?} ({} shapes)",
+                    t.elapsed(),
+                    p.take().len()
+                );
+            }
+        }
     }
 }
