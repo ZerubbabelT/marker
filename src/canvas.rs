@@ -1407,6 +1407,9 @@ fn radius(s: &Map<String, Value>, zoom: f32, rect: Rect) -> CornerRadius {
 }
 
 /// Paint the laid-out page. `hide_text` skips one text node (it's being edited in place).
+/// On-screen font size (px) below which text is drawn as bars, as Pencil does.
+const LOW_DETAIL_TEXT: f32 = 2.0;
+
 pub fn paint(
     painter: &Painter,
     doc: &Value,
@@ -1600,7 +1603,20 @@ fn paint_item(
                 Align::Max => rect.right(),
                 Align::Min => rect.left(),
             };
-            p.galley(Pos2::new(x, rect.top()), g);
+            if g.font.size < LOW_DETAIL_TEXT {
+                // Unreadably small: one bar across each line's x-height instead of glyphs.
+                let k = g.font.size;
+                for row in g.rows.iter().filter(|r| r.width > 0.0) {
+                    let (x0, y) = (x + row.x, rect.top() + row.baseline);
+                    let bar = Rect::from_min_max(
+                        Pos2::new(x0, y - k * 0.45),
+                        Pos2::new(x0 + row.width, y - k * 0.2),
+                    );
+                    p.rect_filled(bar, 0.0, g.color);
+                }
+            } else {
+                p.galley(Pos2::new(x, rect.top()), g);
+            }
         }
         for (key, kind) in [
             ("border", StrokeKind::Inside),
@@ -1625,6 +1641,37 @@ fn paint_item(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn tiny_text_paints_as_bars() {
+        let doc = json!({
+            "nodes": { "t": { "textValue": "Hello world", "styles": { "fontSize": 16.0 } } },
+            "nodeRelationships": { "t": "p\0a" }
+        });
+        let layout = layout_page(&doc, "p");
+        let shapes = |zoom: f32| {
+            let p = crate::draw::Painter::new(Rect::from_min_size(Pos2::ZERO, Vec2::splat(500.0)));
+            paint(
+                &p,
+                &doc,
+                &layout,
+                Cam {
+                    origin: Vec2::ZERO,
+                    zoom,
+                },
+                None,
+            );
+            p.take().into_iter().map(|(_, s)| s).collect::<Vec<_>>()
+        };
+        assert!(
+            matches!(shapes(1.0)[..], [Shape::Text { .. }]),
+            "readable text keeps its glyphs"
+        );
+        assert!(
+            matches!(shapes(0.1)[..], [Shape::Rect { .. }]),
+            "1.6px text is one bar"
+        );
+    }
 
     #[test]
     fn relayout_root_matches_a_full_page_layout() {
