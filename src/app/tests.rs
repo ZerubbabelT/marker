@@ -174,6 +174,30 @@ fn resizing_artboard_reflows_children_during_drag(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn dragging_inside_a_selected_artboard_moves_the_artboard(cx: &mut TestAppContext) {
+    let (ws, cx, _g, _rt) = open(cx, "gpui-drag-selected");
+    ws.update(cx, |w, cx| {
+        w.with_tab(cx, |t, _| t.select(Some("hello".into())));
+    });
+    frame(cx);
+
+    let left = canvas::num(&style(&ws, cx, "hello", "left")).unwrap();
+    // Grab the artboard by its child, not by empty space.
+    let c = tab(&ws, cx, |t| t.layout.rect("label").unwrap().center());
+    let start = at(&ws, cx, c.x, c.y);
+    let end = at(&ws, cx, c.x + 100.0, c.y);
+    cx.simulate_mouse_move(start, None, Modifiers::default());
+    cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(end, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::default());
+    frame(cx);
+
+    let moved = canvas::num(&style(&ws, cx, "hello", "left")).unwrap() - left;
+    assert!((moved - 100.0).abs() < 1.0, "the artboard moved by {moved}");
+    assert!(tab(&ws, cx, |t| t.is_selected("hello")));
+}
+
+#[gpui_kit::test]
 fn scrubbing_one_color_is_one_undo_step(cx: &mut TestAppContext) {
     let (ws, cx, _g, _rt) = open(cx, "gpui-coalesce");
     let before = style(&ws, cx, "hello", "background");

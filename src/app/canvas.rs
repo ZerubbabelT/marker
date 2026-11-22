@@ -386,6 +386,17 @@ impl Workspace {
         let Some(tab) = self.tab_mut() else { return };
         let Some(sc) = tab.screen_cam else { return };
         let start = sc.world(start_screen);
+        // A drag that starts inside a selected layer moves that layer (a click still picks what's inside it).
+        let label_target = if cmd(&m) {
+            label_target
+        } else {
+            tab.layout
+                .hit_path(&tab.doc, start)
+                .into_iter()
+                .rev()
+                .find(|n| tab.is_selected(n))
+                .or(label_target)
+        };
         finish_editing(tab, &srv);
         let panning = space || tab.tool == Tool::Hand || button == MouseButton::Middle;
         if panning {
