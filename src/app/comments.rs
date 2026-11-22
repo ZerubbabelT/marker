@@ -57,6 +57,11 @@ pub fn open_on_page(t: &Tab) -> Vec<(String, Pos2, usize, String)> {
         .collect()
 }
 
+/// Who left a comment: the name a share-link viewer gave, or "You" for comments made in the app.
+pub fn author(c: &Value) -> String {
+    c["author"].as_str().map_or("You".into(), str::to_string)
+}
+
 fn pin_rect(screen: Pos2) -> Rect {
     Rect::from_min_size(screen - Vec2::new(0.0, PIN), Vec2::splat(PIN))
 }
@@ -197,11 +202,17 @@ impl Workspace {
                 let c = self.tab()?.doc["comments"][&id].clone();
                 let at = Pos2::new(c["x"].as_f64()? as f32, c["y"].as_f64()? as f32);
                 let when = c["at"].as_u64().map_or(String::new(), ago);
+                let who = author(&c);
                 let (a, b) = (id.clone(), id.clone());
                 let body = v_flex()
                     .p(px(12.))
                     .gap(px(6.))
-                    .child(div().text_color(gpui_kit::white().opacity(0.5)).child(when))
+                    .child(
+                        h_flex()
+                            .gap(px(6.))
+                            .child(div().font_weight(gpui_kit::FontWeight::MEDIUM).child(who))
+                            .child(div().text_color(gpui_kit::white().opacity(0.5)).child(when)),
+                    )
                     .child(div().child(c["text"].as_str().unwrap_or("").to_string()))
                     .child(
                         h_flex()
@@ -291,6 +302,10 @@ impl Workspace {
             return v_flex();
         };
         let list = open_on_page(tab);
+        let authors: Vec<String> = list
+            .iter()
+            .map(|(id, ..)| author(&tab.doc["comments"][id]))
+            .collect();
         let mut col = v_flex().p(px(12.)).gap(px(4.));
         if list.is_empty() {
             return col.child(
@@ -301,7 +316,7 @@ impl Workspace {
                     .child("Click anywhere on the canvas to place a new comment"),
             );
         }
-        for (id, _, n, text) in list {
+        for ((id, _, n, text), who) in list.into_iter().zip(authors) {
             let open = matches!(&self.comment, Some(Popover::Open(o)) if *o == id);
             let i = id.clone();
             col = col.child(
@@ -325,6 +340,12 @@ impl Workspace {
                             .text_color(gpui_kit::rgb(0x1e1e1e))
                             .text_size(px(11.))
                             .child(n.to_string()),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .font_weight(gpui_kit::FontWeight::MEDIUM)
+                            .child(who),
                     )
                     .child(div().flex_1().min_w_0().truncate().child(text))
                     .on_click(cx.listener(move |ws, _, _, cx| {
