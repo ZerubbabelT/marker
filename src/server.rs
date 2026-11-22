@@ -381,8 +381,8 @@ async fn shared_sync(
     })
 }
 
-/// Read-only viewer: each page's root frames as server-rendered SVG, plus every laid-out node's box and
-/// resolved styles as JSON so the page can draw selection and the properties panel without the editor.
+/// Read-only viewer laid out like the desktop editor: each page's root frames as server-rendered SVG, plus
+/// every laid-out node's box and styles as JSON so the page draws the layer tree, selection and properties.
 fn share_page(doc: &Value, token: &str) -> String {
     let tokens = crate::canvas::tokens(doc);
     let (mut art, mut pages) = (String::new(), Vec::new());
@@ -413,13 +413,28 @@ fn share_page(doc: &Value, token: &str) -> String {
                     .and_then(|p| layout.rect(p))
                     .map_or((0.0, 0.0), |p| (p.min.x, p.min.y));
                 let n = &doc["nodes"][&it.id];
+                let raw = &n["styles"];
+                // Same icon choice as the editor's layer list (`app::left::node_icon`).
+                let linked = n["componentId"].is_string()
+                    && parent.as_ref().is_none_or(|p| !doc["nodes"][p]["componentId"].is_string());
+                let kind = match (raw["display"].as_str(), raw["flexDirection"].as_str()) {
+                    _ if n["isComponent"] == true => "component",
+                    _ if linked => "diamond",
+                    _ if n["textValue"].is_string() => "text",
+                    _ if n["pathData"].is_string() => "pen-tool",
+                    (Some("flex"), Some("column")) => "rows-3",
+                    (Some("flex"), _) => "columns-3",
+                    _ if parent.is_none() => "scan",
+                    _ => "square",
+                };
                 json!({
-                    "id": it.id, "parent": parent, "depth": it.depth,
-                    "label": n["label"].as_str().or(n["component"].as_str()).unwrap_or("Layer"),
-                    "component": n["component"],
+                    "id": it.id, "parent": parent, "depth": it.depth, "kind": kind,
+                    "label": n["label"].as_str().unwrap_or("Layer"),
+                    "locked": n["isLocked"] == true,
                     "x": it.rect.min.x, "y": it.rect.min.y, "w": it.rect.width(), "h": it.rect.height(),
                     "rx": it.rect.min.x - origin.0, "ry": it.rect.min.y - origin.1,
-                    "styles": it.styles,
+                    // As written (tokens stay `var(--…)`, like the editor shows them) and resolved, for swatches.
+                    "styles": raw, "resolved": it.styles,
                 })
             })
             .collect();
@@ -427,22 +442,83 @@ fn share_page(doc: &Value, token: &str) -> String {
             .as_str()
             .and_then(|s| crate::canvas::color(s, &tokens))
             .map(crate::canvas::hex)
-            .unwrap_or_else(|| "#1e1e1e".into());
+            .unwrap_or_else(|| "#282828".into());
         pages.push(
             json!({ "label": page["label"].as_str().unwrap_or("Page"), "bg": bg, "nodes": nodes }),
         );
     }
+    // The editor's own icon files, so rows and controls look the same.
+    let icons: serde_json::Map<String, Value> = [
+        (
+            "a-large-small",
+            include_str!("../assets/icons/a-large-small.svg"),
+        ),
+        ("angle", include_str!("../assets/icons/angle.svg")),
+        ("check", include_str!("../assets/icons/mk-check.svg")),
+        (
+            "chevron-down",
+            include_str!("../assets/icons/mk-chevron-down.svg"),
+        ),
+        (
+            "chevron-right",
+            include_str!("../assets/icons/mk-chevron-right.svg"),
+        ),
+        ("columns-3", include_str!("../assets/icons/columns-3.svg")),
+        ("component", include_str!("../assets/icons/component.svg")),
+        ("diamond", include_str!("../assets/icons/diamond.svg")),
+        ("droplet", include_str!("../assets/icons/droplet.svg")),
+        ("file", include_str!("../assets/icons/file.svg")),
+        ("hand", include_str!("../assets/icons/hand.svg")),
+        ("lock", include_str!("../assets/icons/mk-lock.svg")),
+        ("checker", include_str!("../assets/icons/mk-checker.svg")),
+        ("pad-x", include_str!("../assets/icons/mk-pad-x.svg")),
+        ("pad-y", include_str!("../assets/icons/mk-pad-y.svg")),
+        ("panel-left", include_str!("../assets/icons/panel-left.svg")),
+        ("pen-tool", include_str!("../assets/icons/pen-tool.svg")),
+        (
+            "pointer",
+            include_str!("../assets/icons/mouse-pointer-2.svg"),
+        ),
+        ("rows-3", include_str!("../assets/icons/rows-3.svg")),
+        ("scan", include_str!("../assets/icons/scan.svg")),
+        ("square", include_str!("../assets/icons/square.svg")),
+        (
+            "align-start",
+            include_str!("../assets/icons/text-align-start.svg"),
+        ),
+        (
+            "align-center",
+            include_str!("../assets/icons/text-align-center.svg"),
+        ),
+        (
+            "align-end",
+            include_str!("../assets/icons/text-align-end.svg"),
+        ),
+        ("arrow-down", include_str!("../assets/icons/arrow-down.svg")),
+        (
+            "arrow-right",
+            include_str!("../assets/icons/arrow-right.svg"),
+        ),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_string(), Value::from(v)))
+    .collect();
     let title = crate::draw::esc(doc["name"].as_str().unwrap_or("Shared design"));
     // `<` only occurs inside JSON strings, so escaping it keeps `</script>` in a label harmless.
-    let data = Value::from(pages).to_string().replace('<', "\\u003c");
+    let data = json!({ "pages": pages, "icons": icons })
+        .to_string()
+        .replace('<', "\\u003c");
     // Splice in order so user text containing a marker is never substituted twice.
     let mut out = String::new();
     let mut rest = include_str!("share.html");
     for (marker, value) in [
         ("__TITLE__", title.as_str()),
+        ("__CSS__", include_str!("share.css")),
+        ("__TITLE__", &title),
         ("__TITLE__", &title),
         ("__ART__", &art),
         ("__DATA__", &data),
+        ("__JS__", include_str!("share.js")),
         ("__TOKEN__", token),
     ] {
         let (head, tail) = rest.split_once(marker).expect("share.html marker");
@@ -591,7 +667,7 @@ mod tests {
         assert!(page.contains("class=world"));
         assert!(page.contains("function fit()"));
         assert!(
-            !["__ART__", "__DATA__", "__TOKEN__"]
+            !["__CSS__", "__ART__", "__DATA__", "__JS__", "__TOKEN__"]
                 .iter()
                 .any(|m| page.contains(m))
         );
