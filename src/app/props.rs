@@ -574,6 +574,7 @@ fn page_and_mcp(ws: &mut Workspace, window: &mut Window, cx: &mut Cx) -> impl In
         );
     }
     let entity = cx.entity();
+    let (pub_file, reset_file) = (file.clone(), file.clone());
     v_flex()
         .child(
             section("Page", None, cx).child(
@@ -601,6 +602,32 @@ fn page_and_mcp(ws: &mut Workspace, window: &mut Window, cx: &mut Cx) -> impl In
                                 }
                             }),
                     )
+                    .child({
+                        let file = pub_file.clone();
+                        Button::new("share-public")
+                            .xsmall()
+                            .w_full()
+                            .label("Share publicly")
+                            .tooltip("A link that works outside your network, while marker is open")
+                            .on_click(move |_, window, cx| share_publicly(file.clone(), window, cx))
+                    })
+                    .child({
+                        let file = reset_file.clone();
+                        Button::new("share-reset")
+                            .xsmall()
+                            .w_full()
+                            .ghost()
+                            .label("Reset share link")
+                            .tooltip("Old links stop working; the next share makes a new one")
+                            .on_click(move |_, window, cx| {
+                                let msg = if server::reset_share(&file) {
+                                    "Old share links no longer work"
+                                } else {
+                                    "This file has no share link yet"
+                                };
+                                window.push_notification(msg, cx);
+                            })
+                    })
                     .child(
                         Button::new("connect-agents")
                             .xsmall()
@@ -612,6 +639,33 @@ fn page_and_mcp(ws: &mut Workspace, window: &mut Window, cx: &mut Cx) -> impl In
                     ),
             ),
         )
+}
+
+/// Start (or reuse) the public tunnel off the UI thread, then copy the link and say how long it will last.
+fn share_publicly(file: String, window: &mut Window, cx: &mut gpui_kit::App) {
+    window.push_notification("Starting a public link…", cx);
+    let task = cx
+        .background_executor()
+        .spawn(async move { server::public_share_url(&file) });
+    window
+        .spawn(cx, async move |cx| {
+            let result = task.await;
+            let _ = cx.update(|window, cx| match result {
+                Ok((url, stable)) => {
+                    cx.write_to_clipboard(ClipboardItem::new_string(url));
+                    window.push_notification(
+                        if stable {
+                            "Public link copied. It stays the same and works while marker is open"
+                        } else {
+                            "Temporary public link copied. It changes when marker restarts; install Tailscale for a fixed one"
+                        },
+                        cx,
+                    );
+                }
+                Err(e) => window.push_notification(e, cx),
+            });
+        })
+        .detach();
 }
 
 fn properties(
