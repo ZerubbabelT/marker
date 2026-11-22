@@ -40,29 +40,29 @@ impl Render for DragLabel {
     }
 }
 
-/// Lucide stand-ins for the layer kinds (Phosphor in the old UI).
-pub fn node_icon(tab: &crate::editor::tab::Tab, id: &str) -> Lucide {
+/// The layer kind's icon: thin-line 16 px glyphs that show a frame's layout direction, as Paper does.
+pub fn node_icon(tab: &crate::editor::tab::Tab, id: &str) -> &'static str {
     if tab.is_component(id) {
-        return Lucide::Component;
+        return "icons/component.svg";
     }
     if is_linked(tab, id) {
-        return Lucide::Diamond;
+        return "icons/diamond.svg";
     }
     if tab.is_text(id) {
-        return Lucide::ALargeSmall;
+        return "icons/mk-layer-text.svg";
     }
     if tab.doc["nodes"][id]["pathData"].is_string() {
-        return Lucide::PenTool;
+        return "icons/pen-tool.svg";
     }
     let s = canvas::styles(&tab.doc, id);
     match (
         s.get("display").and_then(|v| v.as_str()),
         s.get("flexDirection").and_then(|v| v.as_str()),
     ) {
-        (Some("flex"), Some("column")) => Lucide::Rows3,
-        (Some("flex"), _) => Lucide::Columns3,
-        _ if tab.is_root(id) => Lucide::Scan,
-        _ => Lucide::Square,
+        (Some("flex"), Some("column" | "column-reverse")) => "icons/mk-layer-column.svg",
+        (Some("flex"), _) => "icons/mk-layer-row.svg",
+        _ if tab.is_root(id) => "icons/mk-layer-artboard.svg",
+        _ => "icons/mk-layer-box.svg",
     }
 }
 
@@ -417,15 +417,15 @@ fn layers(
 }
 
 /// A sidebar list row: full width, hover and selected backgrounds from the theme.
-/// The 8 px tree chevron.
+/// The 10 px tree caret.
 fn chevron(open: bool, cx: &App) -> impl IntoElement {
     Icon::empty()
         .path(if open {
-            "icons/mk-chevron-down.svg"
+            "icons/mk-caret-down.svg"
         } else {
-            "icons/mk-chevron-right.svg"
+            "icons/mk-caret-right.svg"
         })
-        .size(px(8.))
+        .size(px(10.))
         .text_color(cx.theme().muted_foreground)
 }
 
@@ -467,7 +467,6 @@ fn layer_row(
     let locked = tab.doc["nodes"][id]["isLocked"].as_bool() == Some(true);
     let kind = node_icon(tab, id);
     let linked = is_linked(tab, id);
-    let text = tab.is_text(id);
     let rain = tab
         .working_alpha(id)
         .map(|a| (a, super::canvas::rain_clock(), cx.reduce_motion()));
@@ -494,7 +493,7 @@ fn layer_row(
         .child(
             div()
                 .id(SharedString::from(format!("caret-{id}")))
-                .w(px(8.))
+                .w(px(10.))
                 .flex_none()
                 .when(has_kids, |d| {
                     d.child(chevron(open, cx))
@@ -511,19 +510,14 @@ fn layer_row(
         )
         .child(
             div()
-                .ml(px(4.))
+                .ml(px(2.))
                 .mr(px(6.))
                 .w(px(16.))
                 .flex_none()
                 .flex()
                 .justify_center()
-                .when(text, |d| {
-                    d.font_weight(gpui_kit::FontWeight::MEDIUM)
-                        .text_color(gpui_kit::white().opacity(0.5))
-                        .child("Aa")
-                })
-                .when(!text && rain.is_none(), |d| {
-                    d.child(icon(kind).size(px(16.)).text_color(if linked {
+                .when(rain.is_none(), |d| {
+                    d.child(Icon::empty().path(kind).size(px(16.)).text_color(if linked {
                         hsla(COMPONENT)
                     } else {
                         ROW_ICON
