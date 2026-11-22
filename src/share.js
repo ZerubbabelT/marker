@@ -1,4 +1,5 @@
-// Read-only share viewer. Mirrors the editor's sidebar, canvas chrome and properties panel; nothing here edits.
+// Read-only share viewer. Mirrors the editor's sidebar, canvas chrome and properties panel.
+// Its one write is leaving a comment (COMMENT_ADD), which the server checks and stamps with the viewer's name.
 const D = JSON.parse(document.getElementById('data').textContent), PAGES = D.pages;
 const $ = q => document.querySelector(q), stage = $('#stage'), app = $('#app'), body = document.body;
 const esc = v => String(v).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
@@ -7,7 +8,7 @@ const ic = (name, cls = '') => `<span class="ic ${cls}">${D.icons[name] || ''}</
 document.querySelectorAll('.ic[data-i]').forEach(e => e.innerHTML = D.icons[e.dataset.i] || '');
 
 let pi = 0, s = 1, tx = 0, ty = 0, sel = null, hov = null, tool = 'select', space = false;
-let nodes = [], byId = {}, kids = {}, labels = [], open = new Set();
+let nodes = [], byId = {}, kids = {}, labels = [], open = new Set(), comments = D.comments, pop = null, sock = null;
 
 // ---- view ----
 const key = 'share-view' + location.pathname;
@@ -20,6 +21,7 @@ function overlay() {
   for (const [el, n] of labels) { const r = scr(n); Object.assign(el.style, { left: r.l + 'px', top: (r.t - 25) + 'px', maxWidth: Math.max(r.w, 30) + 'px' }); el.classList.toggle('on', sel === n.id); }
   const n = byId[sel]; place($('#sel'), n); place($('#hover'), hov && hov !== sel ? byId[hov] : null);
   if (n) { const w = k => mode(n.styles[k]) === 'Fixed' ? '' : mode(n.styles[k]) + ' '; $('#badge').textContent = `${w('width')}${num(n.w)} × ${w('height')}${num(n.h)}`; }
+  pins(); placePop();
 }
 function zoomTo(ns, cx, cy) { ns = Math.min(256, Math.max(.02, ns)); tx = cx - (cx - tx) * ns / s; ty = cy - (cy - ty) * ns / s; s = ns; apply(); }
 const mid = () => { const r = stage.getBoundingClientRect(); return [r.width / 2, r.height / 2]; };
@@ -59,6 +61,7 @@ const px = v => v == null ? 0 : typeof v === 'number' ? num(v) : String(v).repla
 const WEIGHT = { 100: 'Thin', 200: 'Extra Light', 300: 'Light', 400: 'Regular', 500: 'Medium', 600: 'Semibold', 700: 'Bold', 800: 'Extra Bold', 900: 'Black' };
 const fillKind = v => /radial-gradient/.test(v) ? 'Radial' : /gradient/.test(v) ? 'Linear' : /url\(/.test(v) ? 'Image' : 'Solid';
 function props() {
+  if (tool === 'comment') return commentList();
   const n = byId[sel], el = $('#props');
   if (!n) { const bg = PAGES[pi]?.bg || '#282828'; el.innerHTML = sec('Page', field('', color(bg), '100%', bg)); return; }
   const st = n.styles || {}, rs = n.resolved || {}, text = n.kind === 'text', flex = st.display === 'flex', root = !n.parent;
@@ -117,14 +120,19 @@ function showPage(i, view) {
   open = new Set(view?.open ?? nodes.filter(n => !n.parent).map(n => n.id));
   $('#labels').innerHTML = '';
   labels = nodes.filter(n => !n.parent && n.kind !== 'text').map(n => { const el = document.createElement('div'); el.className = 'flabel'; el.textContent = n.label; el.onclick = () => select(n.id); $('#labels').append(el); return [el, n]; });
-  pagesList(); hov = null;
+  pagesList(); hov = null; pop = null;
   if (view) { s = view.s; tx = view.tx; ty = view.ty; } else fit();
   select(view?.sel); apply();
   if (!PAGES.length) stage.insertAdjacentHTML('beforeend', '<div class="empty">Nothing to show</div>');
 }
 
 // ---- input ----
-function setTool(t) { tool = t; $('#t-select').classList.toggle('on', t === 'select'); $('#t-hand').classList.toggle('on', t === 'hand'); stage.classList.toggle('hand', t === 'hand'); }
+function setTool(t) {
+  tool = t; for (const k of ['select', 'hand', 'comment']) $('#t-' + k).classList.toggle('on', t === k);
+  stage.classList.toggle('hand', t === 'hand'); stage.classList.toggle('comment', t === 'comment');
+  if (t !== 'comment' && pop?.kind === 'new') closePop();
+  props();
+}
 $('#tree').onclick = e => {
   const row = e.target.closest('.row'); if (!row) return; const id = row.dataset.id;
   if (e.target.closest('.caret') && kids[id]) { open.has(id) ? open.delete(id) : open.add(id); tree(); save(); return; }
@@ -136,22 +144,31 @@ $('#pages').onclick = e => { const b = e.target.closest('[data-p]'); if (b) show
 $('#pages-toggle').onclick = () => { const b = $('#pages-toggle'), o = b.getAttribute('aria-expanded') === 'true'; b.setAttribute('aria-expanded', !o); b.querySelector('.ic').innerHTML = D.icons[o ? 'chevron-right' : 'chevron-down']; pagesList(); };
 const sidebar = on => { app.classList.toggle('no-left', !on); save(); };
 $('#collapse').onclick = () => sidebar(false); $('#expand').onclick = () => sidebar(true);
-$('#t-select').onclick = () => setTool('select'); $('#t-hand').onclick = () => setTool('hand');
+$('#t-select').onclick = () => setTool('select'); $('#t-hand').onclick = () => setTool('hand'); $('#t-comment').onclick = () => setTool('comment');
 const menu = $('#zoom-menu');
 $('#zoom').onclick = e => { e.stopPropagation(); menu.hidden = !menu.hidden; };
 menu.onclick = e => { const z = e.target.closest('[data-z]')?.dataset.z; menu.hidden = true; if (z === 'in') zoomTo(s * 1.25, ...mid()); else if (z === 'out') zoomTo(s / 1.25, ...mid()); else if (z === 'fit') fit(); else if (z) zoomTo(+z, ...mid()); };
 addEventListener('click', e => { if (!e.target.closest('#zoom-menu')) menu.hidden = true; });
 let drag = null;
-stage.addEventListener('pointerdown', e => { if (e.target.closest('.flabel')) return; drag = { x: e.clientX, y: e.clientY, moved: false, pan: tool === 'hand' || space || e.button === 1 || e.pointerType === 'touch' }; if (drag.pan) { stage.classList.add('panning'); stage.setPointerCapture(e.pointerId); } });
+stage.addEventListener('pointerdown', e => { if (e.target.closest('.flabel,.pin,.pop')) return; drag = { x: e.clientX, y: e.clientY, moved: false, pan: tool === 'hand' || space || e.button === 1 || e.pointerType === 'touch' }; if (drag.pan) { stage.classList.add('panning'); stage.setPointerCapture(e.pointerId); } });
 stage.addEventListener('pointermove', e => {
   if (drag) { const dx = e.clientX - drag.x, dy = e.clientY - drag.y; if (Math.abs(dx) + Math.abs(dy) > 3) drag.moved = true; if (drag.pan) { tx += dx; ty += dy; drag.x = e.clientX; drag.y = e.clientY; apply(); } return; }
   if (tool === 'select') { const h = hit(e.clientX, e.clientY); if (h !== hov) { hov = h; overlay(); } }
 });
-stage.addEventListener('pointerup', e => { if (drag && !drag.moved && e.button !== 1 && tool === 'select' && !space) select(hit(e.clientX, e.clientY)); drag = null; stage.classList.remove('panning'); });
+stage.addEventListener('pointerup', e => {
+  if (drag && !drag.moved && e.button !== 1 && !space && !drag.pan) {
+    if (tool === 'select') select(hit(e.clientX, e.clientY));
+    else if (tool === 'comment') { const b = stage.getBoundingClientRect(); newComment((e.clientX - b.left - tx) / s, (e.clientY - b.top - ty) / s, hit(e.clientX, e.clientY)); }
+  }
+  drag = null; stage.classList.remove('panning');
+});
 stage.addEventListener('pointerleave', () => { if (hov) { hov = null; overlay(); } });
 stage.addEventListener('wheel', e => { e.preventDefault(); const b = stage.getBoundingClientRect(); if (e.ctrlKey || e.metaKey) zoomTo(s * Math.exp(-e.deltaY * .01), e.clientX - b.left, e.clientY - b.top); else { tx -= e.shiftKey && !e.deltaX ? e.deltaY : e.deltaX; ty -= e.shiftKey && !e.deltaX ? 0 : e.deltaY; apply(); } }, { passive: false });
 addEventListener('keydown', e => {
-  if (e.code === 'Space') { space = true; stage.classList.add('hand'); if (e.target === body) e.preventDefault(); }
+  if (e.target.closest?.('input,textarea')) { if (e.key === 'Escape') closePop(); return; }
+  if (e.key === 'Escape' && pop) return closePop();
+  if (e.key === 'c' || e.key === 'C') setTool('comment');
+  else if (e.code === 'Space') { space = true; stage.classList.add('hand'); if (e.target === body) e.preventDefault(); }
   else if (e.key === 'v' || e.key === 'V') setTool('select'); else if (e.key === 'h' || e.key === 'H') setTool('hand');
   else if (e.key === 'Escape') { menu.hidden = true; select(sel && byId[sel].parent || null); }
   else if (e.key === '!' || (e.shiftKey && e.code === 'Digit1')) fit();
@@ -159,6 +176,82 @@ addEventListener('keydown', e => {
 });
 addEventListener('keyup', e => { if (e.code === 'Space') { space = false; stage.classList.toggle('hand', tool === 'hand'); } });
 addEventListener('resize', overlay);
+
+
+// ---- comments (app/comments.rs) ----
+const NAME = 'marker-share-name';
+const getName = () => { try { return localStorage.getItem(NAME) || ''; } catch (e) { return ''; } };
+const setName = v => { try { localStorage.setItem(NAME, v); } catch (e) {} };
+// Numbered across the whole file, oldest first, like the editor; resolved ones are hidden but keep their slot.
+const numbered = () => comments.map((c, i) => [c, i + 1]).filter(([c]) => c.resolved !== true && c.page === PAGES[pi]?.id);
+const at = c => { const n = c.node && byId[c.node]; return [(n ? n.x : 0) + (+c.x || 0), (n ? n.y : 0) + (+c.y || 0)]; };
+function ago(t) { const d = Math.max(0, Date.now() / 1000 - t); return d < 60 ? 'Just now' : d < 3600 ? Math.floor(d / 60) + 'm ago' : d < 86400 ? Math.floor(d / 3600) + 'h ago' : Math.floor(d / 86400) + 'd ago'; }
+function pins() {
+  $('#pins').innerHTML = numbered().map(([c, n]) => { const [x, y] = at(c); return `<button class="pin${pop?.id === c.id ? ' on' : ''}" data-c="${esc(c.id)}" style="left:${x * s + tx}px;top:${y * s + ty}px" aria-label="Comment ${n} by ${esc(c.author || 'the designer')}">${n}</button>`; }).join('');
+}
+function placePop() {
+  const el = $('#pop'); if (!pop) { el.hidden = true; return; }
+  const [x, y] = pop.kind === 'new' ? [pop.x, pop.y] : (c => c ? at(c) : [0, 0])(comments.find(c => c.id === pop.id));
+  const b = stage.getBoundingClientRect(), w = Math.min(340, b.width - 24);
+  el.hidden = false; el.style.left = Math.max(12, Math.min(x * s + tx + 32, b.width - w - 12)) + 'px'; el.style.top = Math.max(12, Math.min(y * s + ty - 35, b.height - el.offsetHeight - 12)) + 'px';
+}
+function closePop() { pop = null; $('#pop').hidden = true; pins(); if (tool === 'comment') props(); }
+function newComment(x, y, node) {
+  pop = { kind: 'new', x, y, node }; const name = getName();
+  $('#pop-body').innerHTML = (name ? '' : '<input id="c-name" placeholder="Your name" maxlength="60" autocomplete="name">')
+    + '<textarea id="c-text" rows="3" maxlength="2000" placeholder="Leave a comment"></textarea>'
+    + `<div class="pop-actions"><span>${name ? `as ${esc(name)} · <button class="link" id="c-rename">change</button>` : 'The designer sees your name'}</span><button class="btn" id="c-send">Send</button></div><div class="err" id="c-err" hidden></div>`;
+  placePop(); pins(); ($('#c-name') || $('#c-text')).focus();
+  $('#c-rename')?.addEventListener('click', () => { setName(''); newComment(x, y, node); });
+  $('#c-send').onclick = send;
+  $('#c-text').onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } };
+}
+function send() {
+  const name = ($('#c-name')?.value ?? getName()).trim(), text = $('#c-text').value.trim(), err = $('#c-err');
+  const fail = m => { err.textContent = m; err.hidden = false; placePop(); };
+  if (!name) return fail('Add your name so the designer knows who it is from.');
+  if (!text) return fail('Write a comment first.');
+  if (sock?.readyState !== 1) return fail("Not connected to the designer's app. Try again in a moment.");
+  setName(name);
+  sock.send(JSON.stringify({ $t: 20, page: PAGES[pi].id, x: pop.node && byId[pop.node] ? pop.x - byId[pop.node].x : pop.x, y: pop.node && byId[pop.node] ? pop.y - byId[pop.node].y : pop.y, node: pop.node || undefined, text, author: name }));
+  closePop();
+}
+function openThread(id) {
+  const c = comments.find(c => c.id === id); if (!c) return;
+  pop = { kind: 'open', id };
+  $('#pop-body').innerHTML = `<div class="thread"><div class="who"><b>${esc(c.author || 'Designer')}</b><span>${c.at ? ago(c.at) : ''}</span></div><div class="ctext">${esc(c.text || '')}</div></div>`;
+  pins(); placePop(); if (tool === 'comment') props();
+}
+function commentList() {
+  const list = numbered();
+  $('#props').innerHTML = `<div class="clist">${list.length ? list.map(([c, n]) => `<button class="crow${pop?.id === c.id ? ' on' : ''}" data-c="${esc(c.id)}"><span class="n">${n}</span><b>${esc(c.author || 'Designer')}</b><span class="t">${esc(c.text || '')}</span></button>`).join('') : '<div class="hint">Click anywhere on the canvas to place a new comment</div>'}</div>`;
+}
+$('#pins').onclick = e => { const p = e.target.closest('.pin'); if (p) openThread(p.dataset.c); };
+$('#props').addEventListener('click', e => {
+  const r = e.target.closest('.crow'); if (!r) return; const c = comments.find(c => c.id === r.dataset.c); if (!c) return;
+  const [x, y] = at(c), b = stage.getBoundingClientRect();
+  if (x * s + tx < 0 || x * s + tx > b.width || y * s + ty < 0 || y * s + ty > b.height) { tx = b.width / 2 - x * s; ty = b.height / 2 - y * s; apply(); }
+  openThread(c.id);
+});
+$('#pop-close').onclick = closePop;
+// Live updates: comment edits patch the list in place; anything else reloads the page.
+function onComment(e) {
+  const [, , id, field] = e.path.split('/'), i = comments.findIndex(c => c.id === id);
+  if (!field) { if (e.type === 'remove') { if (i >= 0) comments.splice(i, 1); } else if (i >= 0) comments[i] = { ...e.value, id }; else comments.push({ ...e.value, id }); }
+  else if (i >= 0) { if (e.type === 'remove') delete comments[i][field]; else comments[i][field] = e.value; }
+}
+function connect(url) {
+  sock = new WebSocket('ws' + location.protocol.slice(4) + '//' + location.host + url);
+  sock.onmessage = e => {
+    const m = JSON.parse(e.data); if (m.$t !== 6 && m.$t !== 15) return;
+    const edits = m.edits || [m.edit];
+    if (!edits.every(x => /^\/comments\/[^/]+/.test(x?.path || ''))) return location.reload();
+    edits.forEach(onComment);
+    if (pop?.kind === 'open' && !comments.some(c => c.id === pop.id && c.resolved !== true)) pop = null;
+    overlay(); if (tool === 'comment') props();
+  };
+  sock.onclose = () => setTimeout(() => connect(url), 2000);
+}
 
 let view = null; try { view = JSON.parse(sessionStorage.getItem(key)); } catch (e) {}
 if (view ? !view.left : innerWidth <= 800) app.classList.add('no-left');

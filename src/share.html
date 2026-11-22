@@ -7,11 +7,11 @@
 <div class="pages-sec"><button class="sechead" id="pages-toggle" aria-expanded="true"><span class="ic chev" data-i="chevron-down"></span>Pages</button><div id="pages"></div></div>
 <div class="tree" id="tree" role="tree" aria-label="Layers"></div>
 </aside>
-<nav class="tools" aria-label="Tools"><button class="iconbtn show-left" id="expand" title="Show sidebar" aria-label="Show sidebar"><span class="ic" data-i="panel-left"></span></button><button class="tool on" id="t-select" title="Select (V)" aria-label="Select"><span class="ic" data-i="pointer"></span></button><button class="tool" id="t-hand" title="Hand (H, or hold Space)" aria-label="Hand"><span class="ic" data-i="hand"></span></button></nav>
-<main class="stage" id="stage"><div id="worlds">__ART__</div><div class="overlay"><div id="labels"></div><div class="box" id="hover"></div><div class="box sel" id="sel"><i class="h tl"></i><i class="h tr"></i><i class="h br"></i><i class="h bl"></i><span class="badge" id="badge"></span></div></div></main>
+<nav class="tools" aria-label="Tools"><button class="iconbtn show-left" id="expand" title="Show sidebar" aria-label="Show sidebar"><span class="ic" data-i="panel-left"></span></button><button class="tool on" id="t-select" title="Select (V)" aria-label="Select"><span class="ic" data-i="pointer"></span></button><button class="tool" id="t-hand" title="Hand (H, or hold Space)" aria-label="Hand"><span class="ic" data-i="hand"></span></button><div class="tsep"></div><button class="tool" id="t-comment" title="Comment (C)" aria-label="Comment"><span class="ic" data-i="comment"></span></button></nav>
+<main class="stage" id="stage"><div id="worlds">__ART__</div><div class="overlay"><div id="labels"></div><div class="box" id="hover"></div><div class="box sel" id="sel"><i class="h tl"></i><i class="h tr"></i><i class="h br"></i><i class="h bl"></i><span class="badge" id="badge"></span></div><div id="pins"></div><div class="pop" id="pop" hidden><div class="pop-head"><button class="iconbtn" id="pop-close" aria-label="Close"><span class="ic" data-i="x"></span></button></div><div id="pop-body"></div></div></div></main>
 <aside class="right" id="right"><div class="zoomrow"><button class="zoom" id="zoom" aria-haspopup="menu"><span id="pct">100%</span><span class="ic" data-i="chevron-down"></span></button><div class="menu" id="zoom-menu" role="menu" hidden><button data-z="in">Zoom in<kbd>+</kbd></button><button data-z="out">Zoom out<kbd>−</kbd></button><button data-z="fit">Zoom to fit<kbd>⇧1</kbd></button><button data-z="1">Zoom to 100%</button></div></div><div id="props"></div></aside>
 </div>
 <script type="application/json" id="data">__DATA__</script>
 <script>__JS__
-const ws=new WebSocket('ws'+location.protocol.slice(4)+'//'+location.host+'/share-sync/__TOKEN__');ws.onmessage=e=>{const m=JSON.parse(e.data);if(m['$t']===6||m['$t']===15)location.reload()};
+connect('/share-sync/__TOKEN__');
 </script></html>

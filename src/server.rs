@@ -26,6 +26,8 @@ pub const USER_SELECT_NODE: u64 = 7;
 pub const PING: u64 = 10;
 pub const PONG: u64 = 11;
 pub const FILE_EDIT_BATCH: u64 = 15;
+/// Share links' only write: `{ page, x, y, text, author, node? }`, checked by `share_comment`.
+pub const COMMENT_ADD: u64 = 20;
 
 /// Where the server listens (the built-in agent's MCP URL points here).
 pub static ADDR: Mutex<String> = Mutex::new(String::new());
@@ -373,12 +375,75 @@ async fn shared_sync(
         let fwd = out_tx.clone();
         let relay = tokio::spawn(async move { while let Ok((from, msg)) = rx.recv().await { if from != client && fwd.send(msg).is_err() { break; } } });
         let writer = tokio::spawn(async move { while let Some(msg) = out_rx.recv().await { if sink.send(Message::Text(msg.into())).await.is_err() { break; } } });
+        let mut last = None;
         while let Some(Ok(Message::Text(text))) = stream.next().await {
-            if serde_json::from_str::<Value>(&text).is_ok_and(|msg| msg[T].as_u64() == Some(PING)) { let _ = out_tx.send(json!({ T: PONG }).to_string()); }
+            let Ok(msg) = serde_json::from_str::<Value>(&text) else { continue };
+            match msg[T].as_u64() {
+                Some(PING) => { let _ = out_tx.send(json!({ T: PONG }).to_string()); }
+                // ponytail: one comment per 2 s per socket; a shared quota if links get abused.
+                Some(COMMENT_ADD) if last.is_none_or(|t: std::time::Instant| t.elapsed().as_secs() >= 2) => {
+                    if let Some(edit) = share_comment(&app.doc(&file_id), &msg) {
+                        // From client 0, so the commenter's own page gets the edit back too.
+                        app.apply(&file_id, 0, &[edit]);
+                        last = Some(std::time::Instant::now());
+                    }
+                }
+                _ => {}
+            }
         }
         app.broadcast(&file_id, client, json!({ T: USER_LEFT, "clientId": client.to_string() }));
         relay.abort(); writer.abort();
     })
+}
+
+/// Every comment, oldest first; the share page numbers them like the editor (resolved ones keep their number).
+fn all_comments(doc: &Value) -> Vec<Value> {
+    let mut list: Vec<Value> = doc["comments"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .map(|(id, c)| {
+            json!({ "id": id, "page": c["page"], "x": c["x"], "y": c["y"], "node": c["node"],
+                "text": c["text"], "author": c["author"], "at": c["at"], "resolved": c["resolved"] })
+        })
+        .collect();
+    list.sort_by_key(|c| c["at"].as_u64());
+    list
+}
+
+/// The one edit a share link may make: a new comment, built here from checked fields so a viewer
+/// can't touch anything else in the file. None if the page, layer, spot, text or name don't hold up.
+fn share_comment(doc: &Value, msg: &Value) -> Option<Value> {
+    let page = msg["page"].as_str().filter(|p| {
+        doc["pages"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|q| q["id"] == *p)
+    })?;
+    let text = msg["text"].as_str()?.trim();
+    let author = msg["author"].as_str()?.trim();
+    let (x, y) = (msg["x"].as_f64()?, msg["y"].as_f64()?);
+    if text.is_empty()
+        || text.chars().count() > 2000
+        || author.is_empty()
+        || author.chars().count() > 60
+    {
+        return None;
+    }
+    if !(x.is_finite() && y.is_finite()) {
+        return None;
+    }
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let mut value = json!({ "page": page, "x": x, "y": y, "text": text, "author": author, "at": now, "resolved": false });
+    if let Some(node) = msg["node"].as_str() {
+        doc["nodes"].get(node)?;
+        value["node"] = json!(node);
+    }
+    let id = format!("c{}", uuid::Uuid::new_v4().simple());
+    Some(json!({ "type": "add", "path": format!("/comments/{id}"), "value": value }))
 }
 
 /// Read-only viewer laid out like the desktop editor: each page's root frames as server-rendered SVG, plus
@@ -444,7 +509,7 @@ fn share_page(doc: &Value, token: &str) -> String {
             .map(crate::canvas::hex)
             .unwrap_or_else(|| "#282828".into());
         pages.push(
-            json!({ "label": page["label"].as_str().unwrap_or("Page"), "bg": bg, "nodes": nodes }),
+            json!({ "id": id, "label": page["label"].as_str().unwrap_or("Page"), "bg": bg, "nodes": nodes }),
         );
     }
     // The editor's own icon files, so rows and controls look the same.
@@ -479,6 +544,11 @@ fn share_page(doc: &Value, token: &str) -> String {
             "pointer",
             include_str!("../assets/icons/mouse-pointer-2.svg"),
         ),
+        (
+            "comment",
+            include_str!("../assets/icons/message-circle-plus.svg"),
+        ),
+        ("x", include_str!("../assets/icons/x.svg")),
         ("rows-3", include_str!("../assets/icons/rows-3.svg")),
         ("scan", include_str!("../assets/icons/scan.svg")),
         ("square", include_str!("../assets/icons/square.svg")),
@@ -505,7 +575,7 @@ fn share_page(doc: &Value, token: &str) -> String {
     .collect();
     let title = crate::draw::esc(doc["name"].as_str().unwrap_or("Shared design"));
     // `<` only occurs inside JSON strings, so escaping it keeps `</script>` in a label harmless.
-    let data = json!({ "pages": pages, "icons": icons })
+    let data = json!({ "pages": pages, "icons": icons, "comments": all_comments(doc) })
         .to_string()
         .replace('<', "\\u003c");
     // Splice in order so user text containing a marker is never substituted twice.
@@ -627,6 +697,8 @@ pub fn test_data(tag: &str) -> TestData {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::{Value, json};
+
     #[test]
     fn asset_paths_stay_in_the_asset_dir() {
         assert!(
@@ -656,6 +728,37 @@ mod tests {
         assert_ne!(token, "design");
         assert_eq!(super::shared_file_id(token).as_deref(), Some("design"));
         assert!(super::shared_file_id("not-a-token").is_none());
+    }
+
+    #[test]
+    fn share_comments_only_add_a_checked_comment() {
+        let d = crate::doc::welcome_file("design");
+        let ok = json!({ "page": "page-1", "x": 10, "y": 20, "text": " Bigger logo? ", "author": "Sam", "node": "hello" });
+        let e = super::share_comment(&d, &ok).unwrap();
+        assert!(e["path"].as_str().unwrap().starts_with("/comments/c"));
+        assert_eq!(e["value"]["text"], "Bigger logo?");
+        assert_eq!(e["value"]["author"], "Sam");
+        assert_eq!(e["value"]["node"], "hello");
+        assert_eq!(e["value"]["resolved"], false);
+        let bad = |k: &str, v: Value| {
+            let mut m = ok.clone();
+            m[k] = v;
+            assert!(super::share_comment(&d, &m).is_none(), "{k}");
+        };
+        bad("page", json!("nope"));
+        bad("node", json!("nope"));
+        bad("text", json!("   "));
+        bad("text", json!("x".repeat(2001)));
+        bad("author", json!(""));
+        bad("author", json!("x".repeat(61)));
+        bad("x", json!("1"));
+        // Extra fields can't widen the edit.
+        let mut sneaky = ok.clone();
+        sneaky["path"] = json!("/nodes/hello");
+        sneaky["resolved"] = json!(true);
+        let e = super::share_comment(&d, &sneaky).unwrap();
+        assert!(e["path"].as_str().unwrap().starts_with("/comments/"));
+        assert_eq!(e["value"]["resolved"], false);
     }
 
     #[test]
