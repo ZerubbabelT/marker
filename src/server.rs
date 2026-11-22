@@ -381,99 +381,76 @@ async fn shared_sync(
     })
 }
 
+/// Read-only viewer: each page's root frames as server-rendered SVG, plus every laid-out node's box and
+/// resolved styles as JSON so the page can draw selection and the properties panel without the editor.
 fn share_page(doc: &Value, token: &str) -> String {
-    let pages = doc["pages"].as_array().cloned().unwrap_or_default();
-    let mut nav = String::new();
-    let mut layers = String::new();
-    let mut content = String::new();
-    for (i, page) in pages.iter().enumerate() {
+    let tokens = crate::canvas::tokens(doc);
+    let (mut art, mut pages) = (String::new(), Vec::new());
+    for (i, page) in doc["pages"].as_array().into_iter().flatten().enumerate() {
         let id = page["id"].as_str().unwrap_or_default();
-        let label = page["label"].as_str().unwrap_or("Page");
-        nav.push_str(&format!(
-            "<button class=page-link onclick=\"showPage({i})\"><span class=page-number>{:02}</span><span>{}</span></button>",
-            i + 1,
-            crate::draw::esc(label),
-        ));
         let layout = crate::render::layout(doc, id);
-        let roots = crate::doc::children(doc, id);
-        let (w, h) = roots
-            .iter()
-            .filter_map(|root| layout.rect(root))
-            .fold((1.0f32, 1.0f32), |(w, h), r| {
-                (w.max(r.max.x), h.max(r.max.y))
-            });
-        let page_layers = roots
-            .iter()
-            .flat_map(|root| crate::doc::subtree(doc, root))
-            .map(|id| {
-                let node = &doc["nodes"][&id];
-                format!(
-                    "<div class=layer-row><span class=layer-dot></span><span>{}</span></div>",
-                    crate::draw::esc(
-                        node["label"]
-                            .as_str()
-                            .or(node["component"].as_str())
-                            .unwrap_or("Layer")
-                    )
-                )
-            })
-            .collect::<String>();
-        layers.push_str(&format!(
-            "<div class=layers-page id=layers-{i}>{page_layers}</div>"
-        ));
-        let art = roots
+        let frames: String = doc::children(doc, id)
             .iter()
             .filter_map(|root| {
-                let rect = layout.rect(root)?;
+                let r = layout.rect(root)?;
                 let svg = crate::render::svg(doc, root)?;
                 Some(format!(
-                    "<div style=\"position:absolute;left:{}px;top:{}px\">{svg}</div>",
-                    rect.min.x, rect.min.y
+                    "<div class=art style=\"left:{}px;top:{}px\">{svg}</div>",
+                    r.min.x, r.min.y
                 ))
             })
-            .collect::<String>();
+            .collect();
+        art.push_str(&format!(
+            "<div class=world id=world-{i} hidden>{frames}</div>"
+        ));
+        let nodes: Vec<Value> = layout
+            .items
+            .iter()
+            .map(|it| {
+                let parent = crate::canvas::parent_of(doc, &it.id).filter(|p| p != id);
+                let origin = parent
+                    .as_deref()
+                    .and_then(|p| layout.rect(p))
+                    .map_or((0.0, 0.0), |p| (p.min.x, p.min.y));
+                let n = &doc["nodes"][&it.id];
+                json!({
+                    "id": it.id, "parent": parent, "depth": it.depth,
+                    "label": n["label"].as_str().or(n["component"].as_str()).unwrap_or("Layer"),
+                    "component": n["component"],
+                    "x": it.rect.min.x, "y": it.rect.min.y, "w": it.rect.width(), "h": it.rect.height(),
+                    "rx": it.rect.min.x - origin.0, "ry": it.rect.min.y - origin.1,
+                    "styles": it.styles,
+                })
+            })
+            .collect();
         let bg = page["canvasColor"]
             .as_str()
-            .and_then(|s| crate::canvas::color(s, &crate::canvas::tokens(doc)))
+            .and_then(|s| crate::canvas::color(s, &tokens))
             .map(crate::canvas::hex)
-            .unwrap_or_else(|| "#282828".into());
-        content.push_str(&format!(
-            "<div class=page id=page-{i}><div class=canvas-frame><div class=canvas style=\"background:{bg};width:{w}px;height:{h}px\">{art}</div></div></div>"
-        ));
+            .unwrap_or_else(|| "#1e1e1e".into());
+        pages.push(
+            json!({ "label": page["label"].as_str().unwrap_or("Page"), "bg": bg, "nodes": nodes }),
+        );
     }
-    if pages.is_empty() {
-        content.push_str("<div class=empty>Nothing to show</div>");
-    }
-
-    let html = r#"<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>__TITLE__</title>
-<style>
-*{box-sizing:border-box}:root{color-scheme:dark;font:13px Inter,ui-sans-serif,system-ui,-apple-system,sans-serif;color:#ececec;background:#1d1d1f}
-body{margin:0;height:100vh;overflow:hidden}button{font:inherit;color:inherit}
-.topbar{height:60px;display:flex;align-items:center;gap:16px;padding:0 20px;border-bottom:1px solid #353537;background:#202022}
-.brand{width:28px;height:28px;display:grid;place-items:center;border:1px solid #555;border-radius:7px;color:#f2f2f2;font-size:12px;font-weight:650}
-.file{min-width:0;display:flex;flex-direction:column;gap:3px}.file strong{font-size:13px;font-weight:550;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.file small{color:#929295;font-size:11px}.spacer{flex:1}
-.toolbar{display:flex;align-items:center;gap:6px}.tool,.mobile-pages{height:30px;min-width:30px;display:inline-flex;align-items:center;justify-content:center;border:1px solid transparent;border-radius:6px;background:transparent;color:#c7c7c9;cursor:pointer}
-.tool:hover,.mobile-pages:hover{background:#303033;border-color:#424245}.tool:focus-visible,.page-link:focus-visible,.mobile-pages:focus-visible{outline:2px solid #8ab4ff;outline-offset:2px}
-.zoom-label{min-width:42px;text-align:center;color:#b5b5b8;font-size:11px;font-variant-numeric:tabular-nums}.divider{width:1px;height:20px;background:#3b3b3e;margin:0 5px}
-.readonly{display:flex;align-items:center;gap:6px;padding:6px 9px;border:1px solid #3b3b3e;border-radius:6px;color:#bababe;font-size:11px;white-space:nowrap}.lock{width:12px;height:12px;border:1.5px solid #a5a5a8;border-radius:3px;position:relative}.lock:before{content:'';position:absolute;width:6px;height:5px;left:1.5px;top:-5px;border:1.5px solid #a5a5a8;border-bottom:0;border-radius:5px 5px 0 0}.mobile-pages{display:none}
-.workspace{height:calc(100vh - 60px);display:grid;grid-template-columns:232px minmax(0,1fr)}aside{min-width:0;overflow:auto;padding:20px 12px 24px;border-right:1px solid #353537;background:#202022}
-.section-title{display:flex;align-items:center;justify-content:space-between;padding:0 8px;margin:0 0 8px;color:#939397;font-size:10px;font-weight:600;letter-spacing:.04em;text-transform:uppercase}.count{font:10px ui-monospace,monospace;color:#77777c}
-.page-list{display:grid;gap:2px;margin-bottom:24px}.page-link{width:100%;height:34px;display:flex;align-items:center;gap:10px;padding:0 9px;border:0;border-radius:5px;background:transparent;text-align:left;color:#c7c7ca;cursor:pointer}.page-link:hover{background:#2c2c2f}.page-link.active{background:#343438;color:#fff}.page-number{color:#85858a;font:10px ui-monospace,monospace}.page-link.active .page-number{color:#b8b8bd}
-.layer-row{height:29px;display:flex;align-items:center;gap:9px;padding:0 10px;color:#b5b5b9;font-size:12px}.layer-row span:last-child{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.layer-dot{width:8px;height:8px;flex:none;border:1px solid #78787d;border-radius:2px}
-.viewport{position:relative;min-width:0;min-height:0;display:grid;place-items:center;overflow:auto;padding:40px;background-color:#29292b;background-image:radial-gradient(#3b3b3d .7px,transparent .7px);background-size:18px 18px}
-.page{display:none;align-items:center;justify-content:center;min-width:100%;min-height:100%}.page.active{display:flex}.canvas-frame{flex:none;position:relative}.canvas{position:relative;transform-origin:top left;box-shadow:0 8px 30px #0005;overflow:hidden}.empty{color:#98989c;font-size:12px}
-@media(max-width:700px){.topbar{height:54px;padding:0 12px;gap:8px}.file small{display:none}.workspace{height:calc(100vh - 54px);display:block}aside{position:fixed;z-index:3;left:10px;right:10px;bottom:10px;max-height:42vh;padding:14px 12px;border:1px solid #414145;border-radius:10px;background:#202022;box-shadow:0 8px 30px #0007}aside.closed{display:none}.mobile-pages{display:inline-flex;border-color:#414145;padding:0 7px;font-size:10px;white-space:nowrap}.readonly{padding:5px 6px;font-size:10px}.zoom-label,.divider{display:none}.viewport{height:calc(100vh - 54px);padding:20px 12px 42vh}.page{min-height:100%}}
-</style>
-<header class="topbar"><div class="brand" aria-hidden="true">M</div><div class="file"><strong>__TITLE__</strong><small>Live preview</small></div><div class="spacer"></div><button class="mobile-pages" onclick="toggleLayers()" aria-label="Toggle pages and layers">Pages</button><div class="toolbar"><button class="tool" onclick="zoomBy(1.1)" aria-label="Zoom in">+</button><span class="zoom-label" id="zoom-label">Fit</span><button class="tool" onclick="zoomBy(.9)" aria-label="Zoom out">−</button><button class="tool" onclick="fit()" aria-label="Fit canvas"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M6 2H2v4M10 2h4v4M2 10v4h4m8-4v4h-4"/></svg></button><span class="divider"></span><span class="readonly"><i class="lock"></i>Read only</span></div></header>
-<div class="workspace"><aside id="sidebar"><div class="section-title">Pages<span class="count">__PAGE_COUNT__</span></div><nav class="page-list" aria-label="Pages">__NAV__</nav><div class="section-title">Layers<span class="count" id="layer-count"></span></div>__LAYERS__</aside><main class="viewport" id="viewport">__CONTENT__</main></div>
-<script>let scale=1,active=0;const pages=[...document.querySelectorAll('.page')];function fit(){const p=pages[active],c=p?.querySelector('.canvas');if(!c)return;const v=document.querySelector('#viewport'),w=parseFloat(c.style.width),h=parseFloat(c.style.height);scale=Math.max(.1,Math.min(1,(v.clientWidth-80)/w,(v.clientHeight-80)/h));applyScale()}function applyScale(){const p=pages[active],c=p?.querySelector('.canvas'),f=p?.querySelector('.canvas-frame');if(!c||!f)return;const w=parseFloat(c.style.width),h=parseFloat(c.style.height);f.style.width=(w*scale)+'px';f.style.height=(h*scale)+'px';c.style.transform='scale('+scale+')';document.querySelector('#zoom-label').textContent=Math.round(scale*100)+'%'}function zoomBy(d){scale=Math.max(.1,Math.min(3,scale*d));applyScale()}function showPage(i){active=i;pages.forEach((p,n)=>p.classList.toggle('active',n===i));document.querySelectorAll('.page-link').forEach((p,n)=>p.classList.toggle('active',n===i));document.querySelectorAll('.layers-page').forEach((p,n)=>p.hidden=n!==i);document.querySelector('#layer-count').textContent=document.querySelector('#layers-'+i)?.children.length||0;fit()}function toggleLayers(){document.querySelector('#sidebar').classList.toggle('closed')}window.addEventListener('resize',fit);showPage(0);new WebSocket('ws'+location.protocol.slice(4)+'//'+location.host+'/share-sync/__TOKEN__').onmessage=e=>{const m=JSON.parse(e.data);if(m['$t']===6||m['$t']===15)location.reload()}</script></html>"#;
     let title = crate::draw::esc(doc["name"].as_str().unwrap_or("Shared design"));
-    html.replace("__TITLE__", &title)
-        .replace("__PAGE_COUNT__", &format!("{:02}", pages.len()))
-        .replace("__NAV__", &nav)
-        .replace("__LAYERS__", &layers)
-        .replace("__CONTENT__", &content)
-        .replace("__TOKEN__", token)
+    // `<` only occurs inside JSON strings, so escaping it keeps `</script>` in a label harmless.
+    let data = Value::from(pages).to_string().replace('<', "\\u003c");
+    // Splice in order so user text containing a marker is never substituted twice.
+    let mut out = String::new();
+    let mut rest = include_str!("share.html");
+    for (marker, value) in [
+        ("__TITLE__", title.as_str()),
+        ("__TITLE__", &title),
+        ("__ART__", &art),
+        ("__DATA__", &data),
+        ("__TOKEN__", token),
+    ] {
+        let (head, tail) = rest.split_once(marker).expect("share.html marker");
+        out.push_str(head);
+        out.push_str(value);
+        rest = tail;
+    }
+    out + rest
 }
 
 async fn asset(Path((file_id, name)): Path<(String, String)>) -> impl IntoResponse {
@@ -587,9 +564,13 @@ mod tests {
         let page = super::share_page(&d, "secret-token");
         assert!(page.contains("Hello, World"));
         assert!(page.contains("Read only"));
-        assert!(page.contains("class=page-link"));
-        assert!(page.contains("class=canvas-frame"));
+        assert!(page.contains("class=world"));
         assert!(page.contains("function fit()"));
+        assert!(
+            !["__ART__", "__DATA__", "__TOKEN__"]
+                .iter()
+                .any(|m| page.contains(m))
+        );
         assert!(page.contains("/share-sync/secret-token"));
         assert!(!page.contains("/sync/design"));
     }
