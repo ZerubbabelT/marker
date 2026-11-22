@@ -467,6 +467,28 @@ async fn asset(Path((file_id, name)): Path<(String, String)>) -> impl IntoRespon
     ([(axum::http::header::CONTENT_TYPE, mime)], bytes).into_response()
 }
 
+/// The editor's own fonts for the share page, so its chrome and canvas text match the app. Fixed list, no paths.
+async fn share_font(Path(name): Path<String>) -> impl IntoResponse {
+    let bytes: &'static [u8] = match name.as_str() {
+        "Inter-Regular.ttf" => include_bytes!("../assets/fonts/Inter-Regular.ttf"),
+        "Inter-Medium.ttf" => include_bytes!("../assets/fonts/Inter-Medium.ttf"),
+        "Inter-SemiBold.ttf" => include_bytes!("../assets/fonts/Inter-SemiBold.ttf"),
+        "Inter-Bold.ttf" => include_bytes!("../assets/fonts/Inter-Bold.ttf"),
+        "Inter-Black.ttf" => include_bytes!("../assets/fonts/Inter-Black.ttf"),
+        "GeistMono-Medium.ttf" => include_bytes!("../assets/fonts/GeistMono-Medium.ttf"),
+        _ => return axum::http::StatusCode::NOT_FOUND.into_response(),
+    };
+    use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE};
+    (
+        [
+            (CONTENT_TYPE, "font/ttf"),
+            (CACHE_CONTROL, "public, max-age=31536000, immutable"),
+        ],
+        bytes,
+    )
+        .into_response()
+}
+
 pub async fn serve(app: App, addr: String) {
     *ADDR.lock().unwrap() = addr.clone();
     let router = Router::new()
@@ -479,6 +501,7 @@ pub async fn serve(app: App, addr: String) {
         .route("/files/{file_id}/html/{node_id}", get(export_html))
         .route("/s/{token}", get(shared))
         .route("/share-sync/{token}", get(shared_sync))
+        .route("/share-font/{name}", get(share_font))
         .route("/assets/{file_id}/{name}", get(asset))
         .with_state(app);
     match tokio::net::TcpListener::bind(&addr).await {
@@ -497,6 +520,7 @@ pub async fn serve_shared(app: App, port: u16) {
     let router = Router::new()
         .route("/s/{token}", get(shared))
         .route("/share-sync/{token}", get(shared_sync))
+        .route("/share-font/{name}", get(share_font))
         .with_state(app);
     match tokio::net::TcpListener::bind(("0.0.0.0", port)).await {
         Ok(listener) => {
