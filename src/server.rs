@@ -331,6 +331,18 @@ pub fn reset_share(file_id: &str) -> bool {
         && std::fs::remove_file(data_dir().join("shares").join(format!("{file_id}.txt"))).is_ok()
 }
 
+/// A share link that works outside the local network, through a tunnel (see `tunnel`). Slow the first
+/// time; call it off the UI thread. `stable`: the address will be the same next time.
+pub fn public_share_url(file_id: &str) -> Result<(String, bool), String> {
+    let token = share_token(file_id).ok_or("Could not create share link")?;
+    let port = *SHARE_PORT.lock().unwrap();
+    if port == 0 {
+        return Err("The share server isn't running".into());
+    }
+    let p = crate::tunnel::open(port)?;
+    Ok((format!("{}/s/{token}", p.base), p.stable))
+}
+
 /// Link for read-only viewing on the local network.
 pub fn share_url(file_id: &str) -> Option<String> {
     let token = share_token(file_id)?;

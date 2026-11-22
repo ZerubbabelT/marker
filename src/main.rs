@@ -11,6 +11,7 @@ mod render;
 mod server;
 mod tailwind;
 mod text;
+mod tunnel;
 
 fn main() {
     app::cursor::install();
