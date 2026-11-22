@@ -405,7 +405,13 @@ pub struct PageLayout {
     pub items: Vec<Item>,
     pub index: HashMap<String, usize>,
     preview_offsets: HashMap<String, Vec2>,
+    /// The last frame `paint` drew from this layout, replayed while the camera and view stay put (hover, cursor
+    /// moves, overlays). Anything that changes the layout drops it; a new layout starts without one.
+    frame: std::sync::Mutex<Option<Frame>>,
 }
+
+type FrameKey = ([u32; 7], Option<String>);
+type Frame = (FrameKey, Vec<(Rect, Shape)>);
 
 impl PageLayout {
     pub fn rect(&self, id: &str) -> Option<Rect> {
@@ -415,6 +421,7 @@ impl PageLayout {
     /// Updates moved/selected subtrees without rebuilding the whole Taffy layout.
     /// The document layout is rebuilt after the gesture commits.
     pub fn preview_translate(&mut self, doc: &Value, ids: &[String], delta: Vec2) {
+        *self.frame.get_mut().unwrap_or_else(|e| e.into_inner()) = None;
         let mut preview: HashSet<String> = HashSet::new();
         let index = doc::child_index(doc);
         for id in ids {
@@ -457,6 +464,7 @@ impl PageLayout {
             .map_or(self.items.len(), |n| start + 1 + n);
         let mut fresh = PageLayout::default();
         layout_root(doc, &doc::child_index(doc), root, &mut fresh);
+        *self.frame.get_mut().unwrap_or_else(|e| e.into_inner()) = None;
         self.items.splice(start..end, fresh.items);
         self.index = self
             .items
@@ -1417,8 +1425,29 @@ pub fn paint(
     cam: Cam,
     hide_text: Option<&str>,
 ) {
-    let tokens = tokens(doc);
     let view = painter.clip_rect();
+    let key: FrameKey = (
+        [
+            cam.origin.x,
+            cam.origin.y,
+            cam.zoom,
+            view.min.x,
+            view.min.y,
+            view.max.x,
+            view.max.y,
+        ]
+        .map(f32::to_bits),
+        hide_text.map(str::to_string),
+    );
+    let mut frame = layout.frame.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((k, shapes)) = frame.as_ref()
+        && *k == key
+    {
+        painter.append(shapes);
+        return;
+    }
+    let first = painter.len();
+    let tokens = tokens(doc);
     for it in &layout.items {
         // Off screen: its clip can't show anything. Plain boxes also cull by their own rect; turned layers,
         // shadows, outlines and text can paint outside it.
@@ -1438,6 +1467,7 @@ pub fn paint(
             painter.edit_from(start, |s| transform_shape(s, &m));
         }
     }
+    *frame = Some((key, painter.copy_from(first)));
 }
 
 /// Map a painted shape through `m`. Quads become polygons; text turns with it (it can't mirror);
@@ -1643,6 +1673,39 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn repainted_frames_replay_until_the_layout_moves() {
+        let doc = json!({
+            "nodes": { "a": { "styles": { "width": 10.0, "height": 10.0, "background": "#f00" } } },
+            "nodeRelationships": { "a": "p\0a" }
+        });
+        let mut layout = layout_page(&doc, "p");
+        let rects = |layout: &PageLayout| {
+            let p = crate::draw::Painter::new(Rect::from_min_size(Pos2::ZERO, Vec2::splat(100.0)));
+            paint(
+                &p,
+                &doc,
+                layout,
+                Cam {
+                    origin: Vec2::ZERO,
+                    zoom: 1.0,
+                },
+                None,
+            );
+            p.take()
+                .into_iter()
+                .filter_map(|(_, s)| match s {
+                    Shape::Rect { rect, .. } => Some(rect.min),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(rects(&layout), vec![Pos2::ZERO]);
+        assert_eq!(rects(&layout), vec![Pos2::ZERO], "replayed");
+        layout.preview_translate(&doc, &["a".to_string()], Vec2::new(5.0, 0.0));
+        assert_eq!(rects(&layout), vec![Pos2::new(5.0, 0.0)], "a move repaints");
+    }
+
+    #[test]
     fn tiny_text_paints_as_bars() {
         let doc = json!({
             "nodes": { "t": { "textValue": "Hello world", "styles": { "fontSize": 16.0 } } },
@@ -1716,6 +1779,7 @@ mod tests {
                 ("c".to_string(), 2),
             ]),
             preview_offsets: HashMap::new(),
+            frame: Default::default(),
             items: vec![
                 Item {
                     id: "a".to_string(),
