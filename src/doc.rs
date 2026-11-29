@@ -752,7 +752,10 @@ mod tests {
         d["nodes"]["hello"]["styles"]["background"] = json!(bad);
         let html = to_html(&d, "hello");
         assert!(!html.contains("<script>"), "{html}");
-        assert!(html.contains(r#"data-component="&quot;&gt;&lt;script"#), "{html}");
+        assert!(
+            html.contains(r#"data-component="&quot;&gt;&lt;script"#),
+            "{html}"
+        );
     }
 
     #[test]

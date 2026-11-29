@@ -1046,8 +1046,12 @@ fn texture(url: &str) -> Option<std::sync::Arc<crate::draw::Image>> {
 
 fn fit_texture(img: image::DynamicImage) -> image::RgbaImage {
     if img.width().max(img.height()) > MAX_TEXTURE {
-        img.resize(MAX_TEXTURE, MAX_TEXTURE, image::imageops::FilterType::Triangle)
-            .to_rgba8()
+        img.resize(
+            MAX_TEXTURE,
+            MAX_TEXTURE,
+            image::imageops::FilterType::Triangle,
+        )
+        .to_rgba8()
     } else {
         img.to_rgba8()
     }
@@ -1792,9 +1796,17 @@ mod tests {
         assert!(keys.len() <= 64, "{} textures for one resize", keys.len());
         let r = Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 300.0));
         let slides: std::collections::HashSet<_> = (0..=1000)
-            .map(|o| super::gradient_texture(r, o as f32 / 1000.0, 128.0).2.to_bits())
+            .map(|o| {
+                super::gradient_texture(r, o as f32 / 1000.0, 128.0)
+                    .2
+                    .to_bits()
+            })
             .collect();
-        assert!(slides.len() <= 101, "{} textures for one slide", slides.len());
+        assert!(
+            slides.len() <= 101,
+            "{} textures for one slide",
+            slides.len()
+        );
     }
 
     #[test]

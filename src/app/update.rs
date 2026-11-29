@@ -107,7 +107,11 @@ fn fetch(tag: &str, name: &str, out: &std::path::Path) -> bool {
 /// `file` hashes to the first word of `sums` (`sha256sum` output). Catches a cut-off or swapped download;
 /// it can't catch someone who can replace both files in the release.
 fn verify(file: &std::path::Path, sums: &str) -> Result<(), String> {
-    let want = sums.split_whitespace().next().unwrap_or("").to_ascii_lowercase();
+    let want = sums
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
     let out = std::process::Command::new("sha256sum")
         .arg(file)
         .output()
@@ -259,7 +263,10 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("marker-linux-x86_64");
         std::fs::write(&file, b"\x7fELF new").unwrap();
-        let out = std::process::Command::new("sha256sum").arg(&file).output().unwrap();
+        let out = std::process::Command::new("sha256sum")
+            .arg(&file)
+            .output()
+            .unwrap();
         let good = String::from_utf8(out.stdout).unwrap();
         assert!(super::verify(&file, &good).is_ok());
         assert!(super::verify(&file, &good.to_uppercase()).is_ok());

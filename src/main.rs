@@ -15,6 +15,7 @@ mod tunnel;
 
 fn main() {
     app::cursor::install();
+    server::sweep_unused();
     let app = server::App::default();
     let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
     let addr = std::env::var("ADDR").unwrap_or_else(|_| "127.0.0.1:29980".into());

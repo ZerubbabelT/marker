@@ -558,7 +558,10 @@ fn codex_args(session: Option<&str>, url: &str, model: &str, prompt: &str) -> Ve
     for c in [
         "sandbox_mode=\"read-only\"".to_string(),
         "approval_policy=\"never\"".into(),
-        format!("mcp_servers.marker.url={}", serde_json::to_string(url).unwrap()),
+        format!(
+            "mcp_servers.marker.url={}",
+            serde_json::to_string(url).unwrap()
+        ),
         "mcp_servers.marker.enabled=true".into(),
     ] {
         a.extend(["-c".into(), c]);
@@ -631,7 +634,9 @@ mod tests {
     fn codex_stays_read_only_when_a_chat_is_resumed() {
         for session in [None, Some("thread-1")] {
             let a = super::codex_args(session, "http://127.0.0.1:1/mcp/agent/f", "", "hi");
-            let sandbox = a.windows(2).any(|w| w[0] == "-c" && w[1] == "sandbox_mode=\"read-only\"");
+            let sandbox = a
+                .windows(2)
+                .any(|w| w[0] == "-c" && w[1] == "sandbox_mode=\"read-only\"");
             assert!(sandbox, "{session:?}: {a:?}");
             assert_eq!(a.last().unwrap(), "hi");
         }
