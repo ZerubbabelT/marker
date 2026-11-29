@@ -240,69 +240,94 @@ async fn sync(
     if !valid_id(&file_id) {
         return (axum::http::StatusCode::BAD_REQUEST, "bad file id").into_response();
     }
-    ws.on_upgrade(move |socket| async move {
-        let (mut sink, mut stream) = socket.split();
-        let (client, file, mut rx) = app.join(&file_id);
-        let payload =
-            json!({ T: FILE_PAYLOAD, "file": file, "clientIndex": client, "accessLevel": "edit" });
-        if sink
-            .send(Message::Text(payload.to_string().into()))
-            .await
-            .is_err()
-        {
-            return;
-        }
-
-        // Fan out room traffic to this socket, skipping what it sent itself.
-        let (out_tx, mut out_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
-        let fwd = out_tx.clone();
-        let relay = tokio::spawn(async move {
-            while let Ok((from, msg)) = rx.recv().await {
-                if from != client && fwd.send(msg).is_err() {
-                    break;
-                }
-            }
-        });
-        let writer = tokio::spawn(async move {
-            while let Some(m) = out_rx.recv().await {
-                if sink.send(Message::Text(m.into())).await.is_err() {
-                    break;
-                }
-            }
-        });
-
-        while let Some(Ok(Message::Text(text))) = stream.next().await {
-            let Ok(mut msg) = serde_json::from_str::<Value>(&text) else {
-                continue;
-            };
+    ws.on_upgrade(move |socket| {
+        let (a, f) = (app.clone(), file_id.clone());
+        pump(socket, app, file_id, "edit", move |client, mut msg, _| {
             match msg[T].as_u64() {
-                Some(PING) => {
-                    let _ = out_tx.send(json!({ T: PONG }).to_string());
-                }
                 Some(FILE_EDIT) => {
-                    app.apply(&file_id, client, &[msg["edit"].take()]);
+                    a.apply(&f, client, &[msg["edit"].take()]);
                 }
                 Some(FILE_EDIT_BATCH) => {
                     let edits = msg["edits"].as_array().cloned().unwrap_or_default();
-                    app.apply(&file_id, client, &edits);
+                    a.apply(&f, client, &edits);
                 }
                 // Presence: just relay, stamped with the sender.
                 Some(CURSOR_MOVE | USER_SELECT_NODE) => {
                     msg["clientId"] = json!(client.to_string());
-                    app.broadcast(&file_id, client, msg);
+                    a.broadcast(&f, client, msg);
                 }
                 _ => {}
             }
-        }
-
-        app.broadcast(
-            &file_id,
-            client,
-            json!({ T: USER_LEFT, "clientId": client.to_string() }),
-        );
-        relay.abort();
-        writer.abort();
+        })
     })
+}
+
+type Out = tokio::sync::mpsc::UnboundedSender<Message>;
+
+fn text(v: Value) -> Message {
+    Message::Text(v.to_string().into())
+}
+
+/// One sync socket: sends the file, relays the room's traffic (minus the client's own), answers pings and
+/// hands every other message to `on_msg`.
+async fn pump(
+    socket: axum::extract::ws::WebSocket,
+    app: App,
+    file_id: String,
+    access: &'static str,
+    mut on_msg: impl FnMut(u64, Value, &Out),
+) {
+    let (mut sink, mut stream) = socket.split();
+    let (client, file, mut rx) = app.join(&file_id);
+    let payload =
+        json!({ T: FILE_PAYLOAD, "file": file, "clientIndex": client, "accessLevel": access });
+    if sink.send(text(payload)).await.is_err() {
+        return;
+    }
+    let (out, mut out_rx) = tokio::sync::mpsc::unbounded_channel::<Message>();
+    let fwd = out.clone();
+    let relay = tokio::spawn(async move {
+        loop {
+            match rx.recv().await {
+                Ok((from, msg)) => {
+                    if from != client && fwd.send(Message::Text(msg.into())).is_err() {
+                        break;
+                    }
+                }
+                // It missed edits: close, so it reconnects and gets the whole file again.
+                Err(broadcast::error::RecvError::Lagged(_)) => {
+                    let _ = fwd.send(Message::Close(None));
+                    break;
+                }
+                Err(broadcast::error::RecvError::Closed) => break,
+            }
+        }
+    });
+    let writer = tokio::spawn(async move {
+        while let Some(m) = out_rx.recv().await {
+            let close = matches!(m, Message::Close(_));
+            if sink.send(m).await.is_err() || close {
+                break;
+            }
+        }
+    });
+    while let Some(Ok(Message::Text(t))) = stream.next().await {
+        let Ok(msg) = serde_json::from_str::<Value>(&t) else {
+            continue;
+        };
+        if msg[T].as_u64() == Some(PING) {
+            let _ = out.send(text(json!({ T: PONG })));
+        } else {
+            on_msg(client, msg, &out);
+        }
+    }
+    app.broadcast(
+        &file_id,
+        client,
+        json!({ T: USER_LEFT, "clientId": client.to_string() }),
+    );
+    relay.abort();
+    writer.abort();
 }
 
 async fn export_html(
