@@ -110,6 +110,12 @@ impl App {
         })
     }
 
+    /// `apply`, plus what the edits imply for components, worked out against the room's current doc.
+    pub fn apply_synced(&self, file_id: &str, from: u64, edits: Vec<Value>) -> usize {
+        let edits = self.with_room(file_id, |room| doc::with_component_sync(&room.doc, edits));
+        self.apply(file_id, from, &edits)
+    }
+
     pub fn set_selection(&self, file_id: &str, ids: Vec<String>) {
         self.with_room(file_id, |r| r.selection = ids)
     }

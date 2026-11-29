@@ -340,7 +340,7 @@ fn call_text(app: &App, from: u64, name: &str, a: &Value) -> Result<String, Stri
             if let Some(label) = a["name"].as_str() {
                 e[0]["value"]["label"] = json!(label);
             }
-            app.apply(file, from, &doc::with_component_sync(&d, e));
+            app.apply_synced(file, from, e);
             return Ok(format!("Created artboard {id}"));
         }
         "create_node" => {
@@ -356,13 +356,10 @@ fn call_text(app: &App, from: u64, name: &str, a: &Value) -> Result<String, Stri
                 json!({})
             };
             let id = new_id();
-            app.apply(
+            app.apply_synced(
                 file,
                 from,
-                &doc::with_component_sync(
-                    &d,
-                    doc::add_node_edits(&d, &id, &parent, component, styles, text),
-                ),
+                doc::add_node_edits(&d, &id, &parent, component, styles, text),
             );
             return Ok(format!("Created {component} {id}"));
         }
@@ -414,7 +411,7 @@ fn call_text(app: &App, from: u64, name: &str, a: &Value) -> Result<String, Stri
                     left += st["width"].as_f64().unwrap_or(1440.0) + 80.0;
                 }
             }
-            let n = app.apply(file, from, &doc::with_component_sync(&d, edits));
+            let n = app.apply_synced(file, from, edits);
             return Ok(json!({ "created": roots, "edits": n }).to_string());
         }
         "duplicate_nodes" => {
@@ -449,7 +446,7 @@ fn call_text(app: &App, from: u64, name: &str, a: &Value) -> Result<String, Stri
                     edits[first]["value"]["styles"]["left"] = json!((r.right() + 80.0).round());
                 }
             }
-            let n = app.apply(file, from, &doc::with_component_sync(&d, edits));
+            let n = app.apply_synced(file, from, edits);
             return Ok(json!({ "created": created, "edits": n }).to_string());
         }
         "move_nodes" => {
@@ -558,7 +555,7 @@ fn call_text(app: &App, from: u64, name: &str, a: &Value) -> Result<String, Stri
         "get_jsx" => return Ok(doc::to_jsx(&d, &node("nodeId")?, 0)),
         _ => return Err(format!("Unknown tool {name}")),
     };
-    let n = app.apply(file, from, &doc::with_component_sync(&d, edits));
+    let n = app.apply_synced(file, from, edits);
     Ok(format!("Applied {n} edits"))
 }
 
