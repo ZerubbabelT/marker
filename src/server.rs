@@ -692,8 +692,14 @@ async fn share_font(Path(name): Path<String>) -> impl IntoResponse {
         .into_response()
 }
 
+fn share_routes() -> Router<App> {
+    Router::new()
+        .route("/s/{token}", get(shared))
+        .route("/share-sync/{token}", get(shared_sync))
+        .route("/share-font/{name}", get(share_font))
+}
+
 pub async fn serve(app: App, addr: String) {
-    *ADDR.lock().unwrap() = addr.clone();
     let router = Router::new()
         .route("/sync/{file_id}", get(sync))
         .route("/mcp", axum::routing::any(mcp::handle))
@@ -702,13 +708,13 @@ pub async fn serve(app: App, addr: String) {
             axum::routing::any(mcp::handle_agent),
         )
         .route("/files/{file_id}/html/{node_id}", get(export_html))
-        .route("/s/{token}", get(shared))
-        .route("/share-sync/{token}", get(shared_sync))
-        .route("/share-font/{name}", get(share_font))
         .route("/assets/{file_id}/{name}", get(asset))
+        .merge(share_routes())
         .with_state(app);
     match tokio::net::TcpListener::bind(&addr).await {
         Ok(listener) => {
+            // Only once bound: if another marker holds the port, the agent mustn't drive that one's files.
+            *ADDR.lock().unwrap() = addr.clone();
             println!("marker server on http://{addr} (MCP: http://{addr}/mcp)");
             let _ = axum::serve(listener, router).await;
         }
@@ -720,11 +726,7 @@ pub async fn serve(app: App, addr: String) {
 
 /// Share links get a separate LAN listener with only token-scoped, read-only routes.
 pub async fn serve_shared(app: App, port: u16) {
-    let router = Router::new()
-        .route("/s/{token}", get(shared))
-        .route("/share-sync/{token}", get(shared_sync))
-        .route("/share-font/{name}", get(share_font))
-        .with_state(app);
+    let router = share_routes().with_state(app);
     match tokio::net::TcpListener::bind(("0.0.0.0", port)).await {
         Ok(listener) => {
             *SHARE_PORT.lock().unwrap() = listener.local_addr().map_or(port, |a| a.port());
