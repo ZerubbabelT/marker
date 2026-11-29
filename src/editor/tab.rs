@@ -1100,7 +1100,8 @@ impl Tab {
         let Ok(tree) = resvg::usvg::Tree::from_data(svg, &resvg::usvg::Options::default()) else {
             return false;
         };
-        let size = tree.size().to_int_size().scale_by(2.0);
+        let k = svg_scale(tree.size().width(), tree.size().height());
+        let size = tree.size().to_int_size().scale_by(k);
         let Some(mut pixmap) =
             size.and_then(|s| resvg::tiny_skia::Pixmap::new(s.width(), s.height()))
         else {
@@ -1108,12 +1109,12 @@ impl Tab {
         };
         resvg::render(
             &tree,
-            resvg::tiny_skia::Transform::from_scale(2.0, 2.0),
+            resvg::tiny_skia::Transform::from_scale(k, k),
             &mut pixmap.as_mut(),
         );
         pixmap
             .encode_png()
-            .is_ok_and(|png| self.add_image_as(srv, &png, at, 0.5, label))
+            .is_ok_and(|png| self.add_image_as(srv, &png, at, 1.0 / k, label))
     }
 
     /// `scale`: layer size per image pixel (½ for a 2× raster).
@@ -1466,4 +1467,20 @@ pub static CLIPBOARD: std::sync::Mutex<Option<Value>> = std::sync::Mutex::new(No
 
 pub fn clipboard() -> Option<Value> {
     CLIPBOARD.lock().unwrap().clone()
+}
+
+/// How much to scale an SVG when rasterizing it: 2× for sharpness, but no side past 8192 px, since a huge
+/// viewBox would otherwise allocate gigabytes (or fail) on import.
+fn svg_scale(w: f32, h: f32) -> f32 {
+    (8192.0 / w.max(h).max(1.0)).min(2.0)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn huge_svgs_rasterize_at_a_capped_size() {
+        assert_eq!(super::svg_scale(24.0, 24.0), 2.0);
+        let k = super::svg_scale(100_000.0, 50.0);
+        assert!(100_000.0 * k <= 8192.0, "{k}");
+    }
 }
