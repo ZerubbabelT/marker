@@ -690,7 +690,7 @@ pub fn to_html(doc: &Value, id: &str) -> String {
     format!(
         r#"<div data-id="{}" data-component="{}" style="{style}">{inner}</div>"#,
         escape(id),
-        n["component"].as_str().unwrap_or("")
+        escape(n["component"].as_str().unwrap_or(""))
     )
 }
 
@@ -743,6 +743,17 @@ fn escape(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exported_html_escapes_every_value_from_the_file() {
+        let mut d = welcome_file("f");
+        let bad = r#""><script>alert(1)</script>"#;
+        d["nodes"]["hello"]["component"] = json!(bad);
+        d["nodes"]["hello"]["styles"]["background"] = json!(bad);
+        let html = to_html(&d, "hello");
+        assert!(!html.contains("<script>"), "{html}");
+        assert!(html.contains(r#"data-component="&quot;&gt;&lt;script"#), "{html}");
+    }
 
     #[test]
     fn edits_and_tree() {
