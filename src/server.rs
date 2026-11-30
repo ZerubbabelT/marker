@@ -216,7 +216,7 @@ pub fn asset_path(url: &str) -> Option<PathBuf> {
     ok.then(|| data_dir().join("assets").join(file).join(name))
 }
 
-/// Deletes images no file uses any more (removed layers, deleted files) and share links to missing files.
+/// Deletes week-old images no file uses any more (removed layers, deleted files) and share links to missing files.
 /// Run at startup only: during a session an undo can bring a removed image back. References are read from
 /// every file's raw text, so a layer pasted from another file keeps that file's image. Any unreadable file
 /// stops the sweep, so nothing is deleted on a partial picture.
@@ -259,7 +259,14 @@ pub fn sweep_unused() -> usize {
             let Some(name) = asset.file_name().to_str().map(String::from) else {
                 continue;
             };
-            if !used.contains(&format!("{f}/{name}")) && std::fs::remove_file(asset.path()).is_ok()
+            // A week's grace: a copied layer can still point at an image after its last use is deleted.
+            let old = asset
+                .metadata()
+                .and_then(|m| m.modified())
+                .is_ok_and(|t| t.elapsed().is_ok_and(|a| a.as_secs() > 7 * 86400));
+            if old
+                && !used.contains(&format!("{f}/{name}"))
+                && std::fs::remove_file(asset.path()).is_ok()
             {
                 removed += 1;
             }
@@ -900,10 +907,32 @@ mod tests {
         put("assets/a/33.png", "removed layer");
         put("assets/gone/22.png", "pasted into a");
         put("assets/gone/44.png", "deleted file");
+        put(
+            "assets/a/55.png",
+            "copied a minute ago, layer since deleted",
+        );
         put("shares/a.txt", "token");
         put("shares/gone.txt", "token");
+        let month_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(30 * 86400);
+        for p in [
+            "assets/a/11.png",
+            "assets/a/33.png",
+            "assets/gone/22.png",
+            "assets/gone/44.png",
+        ] {
+            let f = std::fs::File::options()
+                .write(true)
+                .open(d.join(p))
+                .unwrap();
+            f.set_modified(month_ago).unwrap();
+        }
         assert_eq!(super::sweep_unused(), 3);
-        for kept in ["assets/a/11.png", "assets/gone/22.png", "shares/a.txt"] {
+        for kept in [
+            "assets/a/11.png",
+            "assets/a/55.png",
+            "assets/gone/22.png",
+            "shares/a.txt",
+        ] {
             assert!(d.join(kept).exists(), "{kept}");
         }
         for gone in ["assets/a/33.png", "assets/gone/44.png", "shares/gone.txt"] {
