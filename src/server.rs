@@ -2,14 +2,16 @@
 use crate::{doc, mcp};
 use axum::{
     Router,
-    extract::{Path, State, WebSocketUpgrade, ws::Message},
-    response::{Html, IntoResponse},
+    extract::{Path, Request, State, WebSocketUpgrade, ws::Message},
+    http::{HeaderMap, StatusCode, header},
+    middleware::Next,
+    response::{Html, IntoResponse, Response},
     routing::get,
 };
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::PathBuf,
     sync::{Arc, Mutex},
 };
@@ -212,6 +214,77 @@ pub fn asset_path(url: &str) -> Option<PathBuf> {
         && !name.starts_with('.')
         && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '.');
     ok.then(|| data_dir().join("assets").join(file).join(name))
+}
+
+/// Deletes week-old images no file uses any more (removed layers, deleted files) and share links to missing files.
+/// Run at startup only: during a session an undo can bring a removed image back. References are read from
+/// every file's raw text, so a layer pasted from another file keeps that file's image. Any unreadable file
+/// stops the sweep, so nothing is deleted on a partial picture.
+pub fn sweep_unused() -> usize {
+    let dir = data_dir();
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return 0;
+    };
+    let (mut ids, mut used) = (HashSet::new(), HashSet::new());
+    for e in entries.flatten() {
+        let name = e.file_name();
+        let Some(id) = name.to_str().and_then(|n| n.strip_suffix(".json")) else {
+            continue;
+        };
+        let Ok(text) = std::fs::read_to_string(e.path()) else {
+            return 0;
+        };
+        ids.insert(id.to_string());
+        for rest in text.split("/assets/").skip(1) {
+            let end = rest
+                .find(|c: char| !(c.is_ascii_alphanumeric() || "._-/".contains(c)))
+                .unwrap_or(rest.len());
+            used.insert(rest[..end].to_string());
+        }
+    }
+    let mut removed = 0;
+    for file in std::fs::read_dir(dir.join("assets"))
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        let Some(f) = file.file_name().to_str().map(String::from) else {
+            continue;
+        };
+        for asset in std::fs::read_dir(file.path())
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            let Some(name) = asset.file_name().to_str().map(String::from) else {
+                continue;
+            };
+            // A week's grace: a copied layer can still point at an image after its last use is deleted.
+            let old = asset
+                .metadata()
+                .and_then(|m| m.modified())
+                .is_ok_and(|t| t.elapsed().is_ok_and(|a| a.as_secs() > 7 * 86400));
+            if old
+                && !used.contains(&format!("{f}/{name}"))
+                && std::fs::remove_file(asset.path()).is_ok()
+            {
+                removed += 1;
+            }
+        }
+        let _ = std::fs::remove_dir(file.path()); // only if now empty
+    }
+    for share in std::fs::read_dir(dir.join("shares"))
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        let name = share.file_name();
+        let id = name.to_str().and_then(|n| n.strip_suffix(".txt"));
+        if id.is_some_and(|id| !ids.contains(id)) && std::fs::remove_file(share.path()).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
 }
 
 fn path(file_id: &str) -> PathBuf {
@@ -442,7 +515,7 @@ async fn shared_sync(
                 let _ = out.send(Message::Close(None));
                 return;
             }
-            // ponytail: one comment per 2 s per socket; a shared quota if links get abused.
+            // One comment per 2 s per socket; `share_comment` also caps the whole file.
             if last.is_some_and(|t| t.elapsed().as_secs() < 2) {
                 return reply("Wait a moment before sending another comment.");
             }
@@ -474,6 +547,9 @@ fn all_comments(doc: &Value) -> Vec<Value> {
 
 /// The one edit a share link may make: a new comment, built here from checked fields so a viewer
 /// can't touch anything else in the file. None if the page, layer, spot, text or name don't hold up.
+const MAX_COMMENTS: usize = 1000;
+const MAX_SHARED_PER_MINUTE: usize = 20;
+
 fn share_comment(doc: &Value, msg: &Value) -> Option<Value> {
     let page = msg["page"].as_str().filter(|p| {
         doc["pages"]
@@ -500,6 +576,18 @@ fn share_comment(doc: &Value, msg: &Value) -> Option<Value> {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
+    // Counted from the file, so the cap holds across every socket and link (each comment rewrites the file).
+    let comments = doc["comments"].as_object();
+    let recent = comments
+        .into_iter()
+        .flatten()
+        .filter(|(_, c)| {
+            c["author"].is_string() && c["at"].as_u64().is_some_and(|at| at + 60 > now)
+        })
+        .count();
+    if comments.map_or(0, |c| c.len()) >= MAX_COMMENTS || recent >= MAX_SHARED_PER_MINUTE {
+        return None;
+    }
     let mut value = json!({ "page": page, "x": x, "y": y, "text": text, "author": author, "at": now, "resolved": false });
     if let Some(node) = msg["node"].as_str() {
         doc["nodes"].get(node)?;
@@ -659,19 +747,32 @@ fn share_routes() -> Router<App> {
         .route("/share-sync/{token}", get(shared_sync))
         .route("/share-font/{name}", get(share_font))
 }
+/// The main listener is for this machine only. Browsers don't apply CORS to WebSockets, so without this
+/// any page you visit could open `/sync/<file>` and read or rewrite your designs; and a loopback Host
+/// stops DNS rebinding. Non-browser clients send no Origin; the share page sends its own address.
+fn local_request(h: &HeaderMap) -> bool {
+    let host = h
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    let loopback = ["127.0.0.1:", "localhost:", "[::1]:"].iter().any(|p| {
+        host.strip_prefix(p)
+            .is_some_and(|port| port.parse::<u16>().is_ok())
+    });
+    loopback
+        && h.get(header::ORIGIN)
+            .is_none_or(|o| o.to_str().is_ok_and(|o| o == format!("http://{host}")))
+}
+
+async fn local_only(req: Request, next: Next) -> Response {
+    if !local_request(req.headers()) {
+        return (StatusCode::FORBIDDEN, "Local requests only").into_response();
+    }
+    next.run(req).await
+}
 
 pub async fn serve(app: App, addr: String) {
-    let router = Router::new()
-        .route("/sync/{file_id}", get(sync))
-        .route("/mcp", axum::routing::any(mcp::handle))
-        .route(
-            "/mcp/agent/{file_id}",
-            axum::routing::any(mcp::handle_agent),
-        )
-        .route("/files/{file_id}/html/{node_id}", get(export_html))
-        .route("/assets/{file_id}/{name}", get(asset))
-        .merge(share_routes())
-        .with_state(app);
+    let router = local_router(app);
     match tokio::net::TcpListener::bind(&addr).await {
         Ok(listener) => {
             // Only once bound: if another marker holds the port, the agent mustn't drive that one's files.
@@ -683,6 +784,21 @@ pub async fn serve(app: App, addr: String) {
             eprintln!("marker: could not bind {addr}: {e}. Desktop runs without sync/MCP server.")
         }
     }
+}
+
+fn local_router(app: App) -> Router {
+    Router::new()
+        .route("/sync/{file_id}", get(sync))
+        .route("/mcp", axum::routing::any(mcp::handle))
+        .route(
+            "/mcp/agent/{file_id}",
+            axum::routing::any(mcp::handle_agent),
+        )
+        .route("/files/{file_id}/html/{node_id}", get(export_html))
+        .route("/assets/{file_id}/{name}", get(asset))
+        .merge(share_routes())
+        .layer(axum::middleware::from_fn(local_only))
+        .with_state(app)
 }
 
 /// Share links get a separate LAN listener with only token-scoped, read-only routes.
@@ -718,6 +834,111 @@ pub fn test_data(tag: &str) -> TestData {
 #[cfg(test)]
 mod tests {
     use serde_json::{Value, json};
+
+    /// Status of one raw request to a running main listener.
+    fn status(port: u16, path: &str, host: &str, extra: &str) -> u16 {
+        use std::io::{Read, Write};
+        let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let close = if extra.contains("Connection:") {
+            ""
+        } else {
+            "Connection: close\r\n"
+        };
+        write!(
+            s,
+            "GET {path} HTTP/1.1\r\nHost: {host}\r\n{extra}{close}\r\n"
+        )
+        .unwrap();
+        let mut buf = [0u8; 12];
+        s.read_exact(&mut buf).unwrap();
+        std::str::from_utf8(&buf[9..12]).unwrap().parse().unwrap()
+    }
+
+    #[test]
+    fn the_main_listener_refuses_other_sites_and_hosts() {
+        let _guard = super::test_data("local-only");
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let listener = rt
+            .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
+            .unwrap();
+        let port = listener.local_addr().unwrap().port();
+        rt.spawn(
+            async move { axum::serve(listener, super::local_router(super::App::default())).await },
+        );
+        let local = format!("127.0.0.1:{port}");
+        let html = "/files/demo/html/x";
+        assert_eq!(status(port, html, &local, ""), 200);
+        let same = format!("Origin: http://{local}\r\n");
+        assert_eq!(
+            status(port, html, &local, &same),
+            200,
+            "the share page's own socket"
+        );
+        let evil = "Origin: https://evil.example\r\n";
+        assert_eq!(status(port, html, &local, evil), 403);
+        assert_eq!(
+            status(port, html, &format!("evil.example:{port}"), ""),
+            403,
+            "DNS rebinding"
+        );
+        // A cross-site page opening the sync socket is refused before the upgrade.
+        let ws = "Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n";
+        assert_eq!(
+            status(port, "/sync/demo", &local, &format!("{ws}{evil}")),
+            403
+        );
+        assert_eq!(status(port, "/sync/demo", &local, ws), 101);
+    }
+
+    #[test]
+    fn startup_sweeps_unused_images_and_dead_share_links() {
+        let _guard = super::test_data("sweep");
+        let d = super::data_dir();
+        let put = |p: &str, b: &str| {
+            let p = d.join(p);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, b).unwrap();
+        };
+        put(
+            "a.json",
+            r#"{"n":{"styles":{"backgroundImage":"url(/assets/a/11.png)","x":"url(/assets/gone/22.png)"}}}"#,
+        );
+        put("assets/a/11.png", "used");
+        put("assets/a/33.png", "removed layer");
+        put("assets/gone/22.png", "pasted into a");
+        put("assets/gone/44.png", "deleted file");
+        put(
+            "assets/a/55.png",
+            "copied a minute ago, layer since deleted",
+        );
+        put("shares/a.txt", "token");
+        put("shares/gone.txt", "token");
+        let month_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(30 * 86400);
+        for p in [
+            "assets/a/11.png",
+            "assets/a/33.png",
+            "assets/gone/22.png",
+            "assets/gone/44.png",
+        ] {
+            let f = std::fs::File::options()
+                .write(true)
+                .open(d.join(p))
+                .unwrap();
+            f.set_modified(month_ago).unwrap();
+        }
+        assert_eq!(super::sweep_unused(), 3);
+        for kept in [
+            "assets/a/11.png",
+            "assets/a/55.png",
+            "assets/gone/22.png",
+            "shares/a.txt",
+        ] {
+            assert!(d.join(kept).exists(), "{kept}");
+        }
+        for gone in ["assets/a/33.png", "assets/gone/44.png", "shares/gone.txt"] {
+            assert!(!d.join(gone).exists(), "{gone}");
+        }
+    }
 
     #[test]
     fn asset_paths_stay_in_the_asset_dir() {
@@ -786,6 +1007,49 @@ mod tests {
         let e = super::share_comment(&d, &sneaky).unwrap();
         assert!(e["path"].as_str().unwrap().starts_with("/comments/"));
         assert_eq!(e["value"]["resolved"], false);
+    }
+
+    #[test]
+    fn share_comments_are_capped_per_file_not_per_socket() {
+        let ok = json!({ "page": "page-1", "x": 1, "y": 2, "text": "hi", "author": "Sam" });
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let with = |n: usize, at: u64, author: bool| {
+            let mut d = crate::doc::welcome_file("design");
+            for i in 0..n {
+                let mut c = json!({ "page": "page-1", "x": 0, "y": 0, "text": "x", "at": at });
+                if author {
+                    c["author"] = json!("Sam");
+                }
+                d["comments"][format!("c{i}")] = c;
+            }
+            d
+        };
+        let n = super::MAX_SHARED_PER_MINUTE;
+        assert!(
+            super::share_comment(&with(n, now, true), &ok).is_none(),
+            "a burst from links"
+        );
+        assert!(
+            super::share_comment(&with(n, now - 120, true), &ok).is_some(),
+            "older ones"
+        );
+        assert!(
+            super::share_comment(&with(n, now, false), &ok).is_some(),
+            "the designer's own"
+        );
+        let full = with(super::MAX_COMMENTS, 0, true);
+        assert!(super::share_comment(&full, &ok).is_none(), "a full file");
+    }
+
+    #[test]
+    fn share_viewers_reload_once_editing_pauses_not_on_every_edit() {
+        let js = include_str!("share.js");
+        let onmessage = &js[js.find("sock.onmessage").unwrap()..js.find("sock.onclose").unwrap()];
+        assert!(!onmessage.contains("location.reload()"), "{onmessage}");
+        assert!(onmessage.contains("reloadSoon()"));
     }
 
     #[test]

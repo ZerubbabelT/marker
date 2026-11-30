@@ -268,26 +268,9 @@ impl Chat {
         } else {
             let url = format!("http://{addr}/mcp/agent/{file}");
             let prompt = format!("{}\n\nUser request:\n{}", system(file), text);
-            cmd.arg("exec");
-            if let Some(s) = &self.session {
-                cmd.args(["resume", s]);
-            }
-            cmd.args(["--json", "--ignore-user-config", "--skip-git-repo-check"]);
-            if self.session.is_none() {
-                cmd.args(["--sandbox", "read-only"]);
-            }
-            cmd.args(["-c", "approval_policy=\"never\"", "-c"])
-                .arg(format!(
-                    "mcp_servers.marker.url={}",
-                    serde_json::to_string(&url).unwrap()
-                ))
-                .args(["-c", "mcp_servers.marker.enabled=true"]);
-            if let Some((model, _)) = Provider::Codex.models().get(opts.model) {
-                if !model.is_empty() {
-                    cmd.args(["--model", model]);
-                }
-            }
-            cmd.current_dir(server::data_dir()).arg(prompt);
+            let model = Provider::Codex.models().get(opts.model).map_or("", |m| m.0);
+            cmd.args(codex_args(self.session.as_deref(), &url, model, &prompt))
+                .current_dir(server::data_dir());
         }
         let mut child = match cmd.spawn() {
             Ok(c) => c,
@@ -564,6 +547,32 @@ impl Chat {
     }
 }
 
+/// `codex exec` arguments. The sandbox goes in as config on every run: `exec resume` has no `--sandbox`
+/// flag, and a resumed turn must stay read-only too, since share-link comments reach the agent.
+fn codex_args(session: Option<&str>, url: &str, model: &str, prompt: &str) -> Vec<String> {
+    let mut a = vec!["exec".to_string()];
+    if let Some(s) = session {
+        a.extend(["resume".into(), s.into()]);
+    }
+    a.extend(["--json", "--ignore-user-config", "--skip-git-repo-check"].map(String::from));
+    for c in [
+        "sandbox_mode=\"read-only\"".to_string(),
+        "approval_policy=\"never\"".into(),
+        format!(
+            "mcp_servers.marker.url={}",
+            serde_json::to_string(url).unwrap()
+        ),
+        "mcp_servers.marker.enabled=true".into(),
+    ] {
+        a.extend(["-c".into(), c]);
+    }
+    if !model.is_empty() {
+        a.extend(["--model".into(), model.into()]);
+    }
+    a.push(prompt.into());
+    a
+}
+
 /// "33s", "1m 12s".
 pub fn duration(secs: u64) -> String {
     if secs < 60 {
@@ -616,5 +625,22 @@ pub fn point_at(app: &server::App, args: &Value, content: &Value) {
     if let Some(rect) = render::layout(&d, &id).rect(&id) {
         let msg = json!({ server::T: server::CURSOR_MOVE, "x": rect.center().x, "y": rect.center().y, "clientId": "agent" });
         app.broadcast(file, CLIENT, msg);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn codex_stays_read_only_when_a_chat_is_resumed() {
+        for session in [None, Some("thread-1")] {
+            let a = super::codex_args(session, "http://127.0.0.1:1/mcp/agent/f", "", "hi");
+            let sandbox = a
+                .windows(2)
+                .any(|w| w[0] == "-c" && w[1] == "sandbox_mode=\"read-only\"");
+            assert!(sandbox, "{session:?}: {a:?}");
+            assert_eq!(a.last().unwrap(), "hi");
+        }
+        let resumed = super::codex_args(Some("thread-1"), "u", "", "hi");
+        assert_eq!(resumed[..3], ["exec", "resume", "thread-1"]);
     }
 }

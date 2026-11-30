@@ -1000,11 +1000,7 @@ fn paint_gradient(
 ) {
     // ponytail: 128 px on the long side, smooth enough for gradients; raise it if banding shows.
     const MAX: f32 = 128.0;
-    let k = MAX / rect.width().max(rect.height()).max(1.0);
-    let (w, h) = (
-        (rect.width() * k).round().clamp(2.0, MAX) as usize,
-        (rect.height() * k).round().clamp(2.0, MAX) as usize,
-    );
+    let (w, h, opacity) = gradient_texture(rect, opacity, MAX);
     let key = format!("gradient:{}:{w}x{h}:{opacity}:{}", g.css(), tokens.len());
     let Some(img) = crate::draw::cached(&key, || {
         let area = Rect::from_min_size(Pos2::ZERO, Vec2::new(w as f32, h as f32));
@@ -1028,12 +1024,37 @@ fn paint_gradient(
     });
 }
 
+/// A gradient texture's size and baked-in opacity. Sides snap to 4 px and opacity to 1%, so a resize drag or
+/// opacity slide reuses a few textures instead of caching a new one per frame (on the CPU and GPU, never evicted).
+fn gradient_texture(rect: Rect, opacity: f32, max: f32) -> (usize, usize, f32) {
+    let k = max / rect.width().max(rect.height()).max(1.0);
+    let side = |v: f32| ((v * k / 4.0).round() * 4.0).clamp(4.0, max) as usize;
+    let opacity = (opacity * 100.0).round() / 100.0;
+    (side(rect.width()), side(rect.height()), opacity)
+}
+
+/// Longest side a decoded image keeps: a 6000×4000 photo would otherwise hold 96 MB for the whole session.
+const MAX_TEXTURE: u32 = 4096;
+
 /// Decoded image for an asset URL (None if it can't be read).
 fn texture(url: &str) -> Option<std::sync::Arc<crate::draw::Image>> {
     crate::draw::cached(url, || {
         let bytes = std::fs::read(crate::server::asset_path(url)?).ok()?;
-        Some(image::load_from_memory(&bytes).ok()?.to_rgba8())
+        Some(fit_texture(image::load_from_memory(&bytes).ok()?))
     })
+}
+
+fn fit_texture(img: image::DynamicImage) -> image::RgbaImage {
+    if img.width().max(img.height()) > MAX_TEXTURE {
+        img.resize(
+            MAX_TEXTURE,
+            MAX_TEXTURE,
+            image::imageops::FilterType::Triangle,
+        )
+        .to_rgba8()
+    } else {
+        img.to_rgba8()
+    }
 }
 
 /// Draw an image fill with `backgroundSize` cover (default), contain, or anything else = stretch.
@@ -1763,6 +1784,39 @@ fn paint_item(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_resize_drag_or_opacity_slide_reuses_a_few_gradient_textures() {
+        let mut keys = std::collections::HashSet::new();
+        for w in 100..1100 {
+            let r = Rect::from_min_size(Pos2::ZERO, Vec2::new(w as f32, 300.0));
+            let (w, h, _) = super::gradient_texture(r, 1.0, 128.0);
+            keys.insert((w, h));
+        }
+        assert!(keys.len() <= 64, "{} textures for one resize", keys.len());
+        let r = Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 300.0));
+        let slides: std::collections::HashSet<_> = (0..=1000)
+            .map(|o| {
+                super::gradient_texture(r, o as f32 / 1000.0, 128.0)
+                    .2
+                    .to_bits()
+            })
+            .collect();
+        assert!(
+            slides.len() <= 101,
+            "{} textures for one slide",
+            slides.len()
+        );
+    }
+
+    #[test]
+    fn big_photos_are_decoded_no_larger_than_the_cap() {
+        let big = image::DynamicImage::new_rgba8(super::MAX_TEXTURE * 2, 100);
+        let t = super::fit_texture(big);
+        assert_eq!((t.width(), t.height()), (super::MAX_TEXTURE, 50));
+        let small = super::fit_texture(image::DynamicImage::new_rgba8(640, 480));
+        assert_eq!((small.width(), small.height()), (640, 480));
+    }
     use serde_json::json;
 
     #[test]

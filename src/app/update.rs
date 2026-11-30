@@ -62,38 +62,67 @@ const ASSET: Option<&str> = if cfg!(all(target_os = "linux", target_arch = "x86_
     None
 };
 
-/// Downloads release `tag` next to the running binary and swaps it in. Returns the path to restart.
-/// Blocks for the download; call it off the UI thread.
+/// Downloads release `tag` next to the running binary, checks it against the release's published SHA-256,
+/// and swaps it in. Returns the path to restart. Blocks for the download; call it off the UI thread.
 pub fn install(tag: &str) -> Result<std::path::PathBuf, String> {
     let asset = ASSET.ok_or("No automatic update for this platform")?;
     // Read before the swap: afterwards /proc/self/exe points at the replaced file.
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let tmp = exe.with_file_name(".marker-update");
+    let sum = exe.with_file_name(".marker-update.sha256");
+    let result = if fetch(tag, asset, &tmp) && fetch(tag, &format!("{asset}.sha256"), &sum) {
+        std::fs::read_to_string(&sum)
+            .map_err(|e| e.to_string())
+            .and_then(|s| verify(&tmp, &s))
+            .and_then(|()| replace(&tmp, &exe))
+    } else {
+        Err("Couldn't download the update".into())
+    };
     let _ = std::fs::remove_file(&tmp);
-    // `gh` first (works for a private repo), then the public download URL.
-    let got = std::process::Command::new("gh")
+    let _ = std::fs::remove_file(&sum);
+    result.map(|()| exe)
+}
+
+/// One release file to `out`: `gh` first (works for a private repo), then the public download URL.
+fn fetch(tag: &str, name: &str, out: &std::path::Path) -> bool {
+    let _ = std::fs::remove_file(out);
+    std::process::Command::new("gh")
         .env("GH_PROMPT_DISABLED", "1")
         .args(["release", "download", tag, "--repo", "ZerubbabelT/marker"])
-        .args(["--pattern", asset, "--output"])
-        .arg(&tmp)
+        .args(["--pattern", name, "--output"])
+        .arg(out)
         .status()
         .is_ok_and(|s| s.success())
         || std::process::Command::new("curl")
             .args(["--fail", "--silent", "--location", "--max-time", "300"])
             .arg(format!(
-                "https://github.com/ZerubbabelT/marker/releases/download/{tag}/{asset}"
+                "https://github.com/ZerubbabelT/marker/releases/download/{tag}/{name}"
             ))
             .arg("--output")
-            .arg(&tmp)
+            .arg(out)
             .status()
-            .is_ok_and(|s| s.success());
-    let result = if got {
-        replace(&tmp, &exe)
+            .is_ok_and(|s| s.success())
+}
+
+/// `file` hashes to the first word of `sums` (`sha256sum` output). Catches a cut-off or swapped download;
+/// it can't catch someone who can replace both files in the release.
+fn verify(file: &std::path::Path, sums: &str) -> Result<(), String> {
+    let want = sums
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let out = std::process::Command::new("sha256sum")
+        .arg(file)
+        .output()
+        .map_err(|e| format!("Couldn't check the download: {e}"))?;
+    let got = String::from_utf8_lossy(&out.stdout);
+    let got = got.split_whitespace().next().unwrap_or("");
+    if want.len() == 64 && got == want {
+        Ok(())
     } else {
-        Err("Couldn't download the update".into())
-    };
-    let _ = std::fs::remove_file(&tmp);
-    result.map(|()| exe)
+        Err("The download doesn't match the release's checksum".into())
+    }
 }
 
 /// Checks `new` is an executable and atomically moves it over `exe` (same directory, so `rename` is atomic).
@@ -225,6 +254,26 @@ mod tests {
         super::replace(&new, &exe).unwrap();
         assert_eq!(std::fs::read(&exe).unwrap(), b"\x7fELF new");
         assert!(!new.exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn an_update_must_match_its_published_checksum() {
+        let dir = std::env::temp_dir().join(format!("marker-sum-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("marker-linux-x86_64");
+        std::fs::write(&file, b"\x7fELF new").unwrap();
+        let out = std::process::Command::new("sha256sum")
+            .arg(&file)
+            .output()
+            .unwrap();
+        let good = String::from_utf8(out.stdout).unwrap();
+        assert!(super::verify(&file, &good).is_ok());
+        assert!(super::verify(&file, &good.to_uppercase()).is_ok());
+        std::fs::write(&file, b"\x7fELF cut").unwrap();
+        assert!(super::verify(&file, &good).is_err(), "a different file");
+        assert!(super::verify(&file, "").is_err(), "no checksum");
+        assert!(super::verify(&file, "<html>Not Found</html>").is_err());
         std::fs::remove_dir_all(dir).unwrap();
     }
 

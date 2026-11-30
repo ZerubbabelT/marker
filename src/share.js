@@ -246,14 +246,18 @@ function onComment(e) {
   if (!field) { if (e.type === 'remove') { if (i >= 0) comments.splice(i, 1); } else if (i >= 0) comments[i] = { ...e.value, id }; else comments.push({ ...e.value, id }); }
   else if (i >= 0) { if (e.type === 'remove') delete comments[i][field]; else comments[i][field] = e.value; }
 }
+// Each reload re-renders the whole file on the server, for every viewer: wait until the editing pauses
+// instead of reloading on every edit of a drag or a typed value.
+let reloadTimer;
+function reloadSoon() { clearTimeout(reloadTimer); reloadTimer = setTimeout(() => pop?.kind === 'new' || location.reload(), 2000); }
 function connect(url) {
   sock = new WebSocket('ws' + location.protocol.slice(4) + '//' + location.host + url);
   sock.onmessage = e => {
     const m = JSON.parse(e.data); if (m.$t === COMMENT_RESULT) return sent(m);
     if (m.$t !== FILE_EDIT && m.$t !== FILE_EDIT_BATCH) return;
     const edits = m.edits || [m.edit];
-    // The design changed: reload, but not over a comment that's being written.
-    if (!edits.every(x => /^\/comments\/[^/]+/.test(x?.path || ''))) { stale = true; if (pop?.kind !== 'new') location.reload(); return; }
+    // The design changed: reload once editing pauses, but not over a comment that's being written.
+    if (!edits.every(x => /^\/comments\/[^/]+/.test(x?.path || ''))) { stale = true; return reloadSoon(); }
     edits.forEach(onComment);
     if (pop?.kind === 'open' && !comments.some(c => c.id === pop.id && c.resolved !== true)) pop = null;
     overlay(); if (tool === 'comment') props();

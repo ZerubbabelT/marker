@@ -28,4 +28,5 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           cp target/release/marker marker-linux-x86_64
-          gh release create "$GITHUB_REF_NAME" marker-linux-x86_64 --generate-notes
+          sha256sum marker-linux-x86_64 > marker-linux-x86_64.sha256
+          gh release create "$GITHUB_REF_NAME" marker-linux-x86_64 marker-linux-x86_64.sha256 --generate-notes
