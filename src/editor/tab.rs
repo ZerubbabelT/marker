@@ -867,15 +867,7 @@ impl Tab {
 
     /// The root of the instance `id` belongs to (the topmost linked node above it), if any.
     pub fn instance_root(&self, id: &str) -> Option<String> {
-        let mut found = None;
-        let mut cur = Some(id.to_string());
-        while let Some(c) = cur {
-            if self.doc["nodes"][c.as_str()]["componentId"].is_string() {
-                found = Some(c.clone());
-            }
-            cur = canvas::parent_of(&self.doc, &c);
-        }
-        found
+        canvas::instance_root(&self.doc, id)
     }
 
     /// Select `id`, switching to its page first.

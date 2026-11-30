@@ -40,32 +40,6 @@ impl Render for DragLabel {
     }
 }
 
-/// The layer kind's icon: thin-line 16 px glyphs that show a frame's layout direction, as Paper does.
-pub fn node_icon(tab: &crate::editor::tab::Tab, id: &str) -> &'static str {
-    if tab.is_component(id) {
-        return "icons/component.svg";
-    }
-    if is_linked(tab, id) {
-        return "icons/diamond.svg";
-    }
-    if tab.is_text(id) {
-        return "icons/mk-layer-text.svg";
-    }
-    if tab.doc["nodes"][id]["pathData"].is_string() {
-        return "icons/pen-tool.svg";
-    }
-    let s = canvas::styles(&tab.doc, id);
-    match (
-        s.get("display").and_then(|v| v.as_str()),
-        s.get("flexDirection").and_then(|v| v.as_str()),
-    ) {
-        (Some("flex"), Some("column" | "column-reverse")) => "icons/mk-layer-column.svg",
-        (Some("flex"), _) => "icons/mk-layer-row.svg",
-        _ if tab.is_root(id) => "icons/mk-layer-artboard.svg",
-        _ => "icons/mk-layer-box.svg",
-    }
-}
-
 pub fn icon(name: Lucide) -> Icon {
     Icon::new(name)
 }
@@ -465,7 +439,7 @@ fn layer_row(
     let selected = tab.is_selected(id);
     let hidden = tab.doc["nodes"][id]["isVisible"].as_bool() == Some(false);
     let locked = tab.doc["nodes"][id]["isLocked"].as_bool() == Some(true);
-    let kind = node_icon(tab, id);
+    let kind = canvas::layer_icon(&tab.doc, id);
     let linked = is_linked(tab, id);
     let rain = tab
         .working_alpha(id)

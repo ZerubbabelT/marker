@@ -28,6 +28,8 @@ pub const PONG: u64 = 11;
 pub const FILE_EDIT_BATCH: u64 = 15;
 /// Share links' only write: `{ page, x, y, text, author, node? }`, checked by `share_comment`.
 pub const COMMENT_ADD: u64 = 20;
+/// The reply to a `COMMENT_ADD`: `{ error? }`.
+pub const COMMENT_RESULT: u64 = 21;
 
 /// Where the server listens (the built-in agent's MCP URL points here).
 pub static ADDR: Mutex<String> = Mutex::new(String::new());
@@ -108,6 +110,12 @@ impl App {
             }
             applied.len()
         })
+    }
+
+    /// `apply`, plus what the edits imply for components, worked out against the room's current doc.
+    pub fn apply_synced(&self, file_id: &str, from: u64, edits: Vec<Value>) -> usize {
+        let edits = self.with_room(file_id, |room| doc::with_component_sync(&room.doc, edits));
+        self.apply(file_id, from, &edits)
     }
 
     pub fn set_selection(&self, file_id: &str, ids: Vec<String>) {
@@ -234,69 +242,94 @@ async fn sync(
     if !valid_id(&file_id) {
         return (axum::http::StatusCode::BAD_REQUEST, "bad file id").into_response();
     }
-    ws.on_upgrade(move |socket| async move {
-        let (mut sink, mut stream) = socket.split();
-        let (client, file, mut rx) = app.join(&file_id);
-        let payload =
-            json!({ T: FILE_PAYLOAD, "file": file, "clientIndex": client, "accessLevel": "edit" });
-        if sink
-            .send(Message::Text(payload.to_string().into()))
-            .await
-            .is_err()
-        {
-            return;
-        }
-
-        // Fan out room traffic to this socket, skipping what it sent itself.
-        let (out_tx, mut out_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
-        let fwd = out_tx.clone();
-        let relay = tokio::spawn(async move {
-            while let Ok((from, msg)) = rx.recv().await {
-                if from != client && fwd.send(msg).is_err() {
-                    break;
-                }
-            }
-        });
-        let writer = tokio::spawn(async move {
-            while let Some(m) = out_rx.recv().await {
-                if sink.send(Message::Text(m.into())).await.is_err() {
-                    break;
-                }
-            }
-        });
-
-        while let Some(Ok(Message::Text(text))) = stream.next().await {
-            let Ok(mut msg) = serde_json::from_str::<Value>(&text) else {
-                continue;
-            };
+    ws.on_upgrade(move |socket| {
+        let (a, f) = (app.clone(), file_id.clone());
+        pump(socket, app, file_id, "edit", move |client, mut msg, _| {
             match msg[T].as_u64() {
-                Some(PING) => {
-                    let _ = out_tx.send(json!({ T: PONG }).to_string());
-                }
                 Some(FILE_EDIT) => {
-                    app.apply(&file_id, client, &[msg["edit"].take()]);
+                    a.apply(&f, client, &[msg["edit"].take()]);
                 }
                 Some(FILE_EDIT_BATCH) => {
                     let edits = msg["edits"].as_array().cloned().unwrap_or_default();
-                    app.apply(&file_id, client, &edits);
+                    a.apply(&f, client, &edits);
                 }
                 // Presence: just relay, stamped with the sender.
                 Some(CURSOR_MOVE | USER_SELECT_NODE) => {
                     msg["clientId"] = json!(client.to_string());
-                    app.broadcast(&file_id, client, msg);
+                    a.broadcast(&f, client, msg);
                 }
                 _ => {}
             }
-        }
-
-        app.broadcast(
-            &file_id,
-            client,
-            json!({ T: USER_LEFT, "clientId": client.to_string() }),
-        );
-        relay.abort();
-        writer.abort();
+        })
     })
+}
+
+type Out = tokio::sync::mpsc::UnboundedSender<Message>;
+
+fn text(v: Value) -> Message {
+    Message::Text(v.to_string().into())
+}
+
+/// One sync socket: sends the file, relays the room's traffic (minus the client's own), answers pings and
+/// hands every other message to `on_msg`.
+async fn pump(
+    socket: axum::extract::ws::WebSocket,
+    app: App,
+    file_id: String,
+    access: &'static str,
+    mut on_msg: impl FnMut(u64, Value, &Out),
+) {
+    let (mut sink, mut stream) = socket.split();
+    let (client, file, mut rx) = app.join(&file_id);
+    let payload =
+        json!({ T: FILE_PAYLOAD, "file": file, "clientIndex": client, "accessLevel": access });
+    if sink.send(text(payload)).await.is_err() {
+        return;
+    }
+    let (out, mut out_rx) = tokio::sync::mpsc::unbounded_channel::<Message>();
+    let fwd = out.clone();
+    let relay = tokio::spawn(async move {
+        loop {
+            match rx.recv().await {
+                Ok((from, msg)) => {
+                    if from != client && fwd.send(Message::Text(msg.into())).is_err() {
+                        break;
+                    }
+                }
+                // It missed edits: close, so it reconnects and gets the whole file again.
+                Err(broadcast::error::RecvError::Lagged(_)) => {
+                    let _ = fwd.send(Message::Close(None));
+                    break;
+                }
+                Err(broadcast::error::RecvError::Closed) => break,
+            }
+        }
+    });
+    let writer = tokio::spawn(async move {
+        while let Some(m) = out_rx.recv().await {
+            let close = matches!(m, Message::Close(_));
+            if sink.send(m).await.is_err() || close {
+                break;
+            }
+        }
+    });
+    while let Some(Ok(Message::Text(t))) = stream.next().await {
+        let Ok(msg) = serde_json::from_str::<Value>(&t) else {
+            continue;
+        };
+        if msg[T].as_u64() == Some(PING) {
+            let _ = out.send(text(json!({ T: PONG })));
+        } else {
+            on_msg(client, msg, &out);
+        }
+    }
+    app.broadcast(
+        &file_id,
+        client,
+        json!({ T: USER_LEFT, "clientId": client.to_string() }),
+    );
+    relay.abort();
+    writer.abort();
 }
 
 async fn export_html(
@@ -393,32 +426,34 @@ async fn shared_sync(
     let Some(file_id) = shared_file_id(&token) else {
         return axum::http::StatusCode::NOT_FOUND.into_response();
     };
-    ws.on_upgrade(move |socket| async move {
-        let (mut sink, mut stream) = socket.split();
-        let (client, file, mut rx) = app.join(&file_id);
-        if sink.send(Message::Text(json!({ T: FILE_PAYLOAD, "file": file, "clientIndex": client, "accessLevel": "view" }).to_string().into())).await.is_err() { return; }
-        let (out_tx, mut out_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
-        let fwd = out_tx.clone();
-        let relay = tokio::spawn(async move { while let Ok((from, msg)) = rx.recv().await { if from != client && fwd.send(msg).is_err() { break; } } });
-        let writer = tokio::spawn(async move { while let Some(msg) = out_rx.recv().await { if sink.send(Message::Text(msg.into())).await.is_err() { break; } } });
-        let mut last = None;
-        while let Some(Ok(Message::Text(text))) = stream.next().await {
-            let Ok(msg) = serde_json::from_str::<Value>(&text) else { continue };
-            match msg[T].as_u64() {
-                Some(PING) => { let _ = out_tx.send(json!({ T: PONG }).to_string()); }
-                // ponytail: one comment per 2 s per socket; a shared quota if links get abused.
-                Some(COMMENT_ADD) if last.is_none_or(|t: std::time::Instant| t.elapsed().as_secs() >= 2) => {
-                    if let Some(edit) = share_comment(&app.doc(&file_id), &msg) {
-                        // From client 0, so the commenter's own page gets the edit back too.
-                        app.apply(&file_id, 0, &[edit]);
-                        last = Some(std::time::Instant::now());
-                    }
-                }
-                _ => {}
+    ws.on_upgrade(move |socket| {
+        let (a, f) = (app.clone(), file_id.clone());
+        let mut last: Option<std::time::Instant> = None;
+        pump(socket, app, file_id, "view", move |_, msg, out| {
+            if msg[T].as_u64() != Some(COMMENT_ADD) {
+                return;
             }
-        }
-        app.broadcast(&file_id, client, json!({ T: USER_LEFT, "clientId": client.to_string() }));
-        relay.abort(); writer.abort();
+            let reply = |error: &str| {
+                let _ = out.send(text(json!({ T: COMMENT_RESULT, "error": error })));
+            };
+            // A reset link stops writing at once, not only for new visitors.
+            if shared_file_id(&token).as_deref() != Some(f.as_str()) {
+                reply("This share link was reset.");
+                let _ = out.send(Message::Close(None));
+                return;
+            }
+            // ponytail: one comment per 2 s per socket; a shared quota if links get abused.
+            if last.is_some_and(|t| t.elapsed().as_secs() < 2) {
+                return reply("Wait a moment before sending another comment.");
+            }
+            let Some(edit) = share_comment(&a.doc(&f), &msg) else {
+                return reply("That comment couldn't be saved.");
+            };
+            // From client 0, so the commenter's own page gets the edit back too.
+            a.apply(&f, 0, &[edit]);
+            last = Some(std::time::Instant::now());
+            let _ = out.send(text(json!({ T: COMMENT_RESULT })));
+        })
     })
 }
 
@@ -454,6 +489,8 @@ fn share_comment(doc: &Value, msg: &Value) -> Option<Value> {
         || text.chars().count() > 2000
         || author.is_empty()
         || author.chars().count() > 60
+        // The app shows its own comments as "You".
+        || author.eq_ignore_ascii_case("you")
     {
         return None;
     }
@@ -477,6 +514,7 @@ fn share_comment(doc: &Value, msg: &Value) -> Option<Value> {
 fn share_page(doc: &Value, token: &str) -> String {
     let tokens = crate::canvas::tokens(doc);
     let (mut art, mut pages) = (String::new(), Vec::new());
+    let mut kinds = std::collections::HashSet::new();
     for (i, page) in doc["pages"].as_array().into_iter().flatten().enumerate() {
         let id = page["id"].as_str().unwrap_or_default();
         let layout = crate::render::layout(doc, id);
@@ -505,19 +543,9 @@ fn share_page(doc: &Value, token: &str) -> String {
                     .map_or((0.0, 0.0), |p| (p.min.x, p.min.y));
                 let n = &doc["nodes"][&it.id];
                 let raw = &n["styles"];
-                // Same icon choice as the editor's layer list (`app::left::node_icon`).
-                let linked = n["componentId"].is_string()
-                    && parent.as_ref().is_none_or(|p| !doc["nodes"][p]["componentId"].is_string());
-                let kind = match (raw["display"].as_str(), raw["flexDirection"].as_str()) {
-                    _ if n["isComponent"] == true => "component",
-                    _ if linked => "diamond",
-                    _ if n["textValue"].is_string() => "text",
-                    _ if n["pathData"].is_string() => "pen-tool",
-                    (Some("flex"), Some("column")) => "rows-3",
-                    (Some("flex"), _) => "columns-3",
-                    _ if parent.is_none() => "scan",
-                    _ => "square",
-                };
+                let kind = crate::canvas::layer_icon(doc, &it.id);
+                kinds.insert(kind);
+                let kind = kind.trim_start_matches("icons/").trim_end_matches(".svg");
                 json!({
                     "id": it.id, "parent": parent, "depth": it.depth, "kind": kind,
                     "label": n["label"].as_str().unwrap_or("Layer"),
@@ -538,78 +566,42 @@ fn share_page(doc: &Value, token: &str) -> String {
             json!({ "id": id, "label": page["label"].as_str().unwrap_or("Page"), "bg": bg, "nodes": nodes }),
         );
     }
-    // The editor's own icon files, so rows and controls look the same.
-    let icons: serde_json::Map<String, Value> = [
-        (
-            "a-large-small",
-            include_str!("../assets/icons/a-large-small.svg"),
-        ),
-        ("angle", include_str!("../assets/icons/angle.svg")),
-        ("check", include_str!("../assets/icons/mk-check.svg")),
-        (
-            "chevron-down",
-            include_str!("../assets/icons/mk-chevron-down.svg"),
-        ),
-        (
-            "chevron-right",
-            include_str!("../assets/icons/mk-chevron-right.svg"),
-        ),
-        ("columns-3", include_str!("../assets/icons/columns-3.svg")),
-        ("component", include_str!("../assets/icons/component.svg")),
-        ("diamond", include_str!("../assets/icons/diamond.svg")),
-        ("droplet", include_str!("../assets/icons/droplet.svg")),
-        ("file", include_str!("../assets/icons/file.svg")),
-        ("hand", include_str!("../assets/icons/hand.svg")),
-        ("lock", include_str!("../assets/icons/mk-lock.svg")),
-        ("checker", include_str!("../assets/icons/mk-checker.svg")),
-        ("pad-x", include_str!("../assets/icons/mk-pad-x.svg")),
-        ("pad-y", include_str!("../assets/icons/mk-pad-y.svg")),
-        ("panel-left", include_str!("../assets/icons/panel-left.svg")),
-        ("pen-tool", include_str!("../assets/icons/pen-tool.svg")),
-        (
-            "pointer",
-            include_str!("../assets/icons/mouse-pointer-2.svg"),
-        ),
-        (
-            "comment",
-            include_str!("../assets/icons/message-circle-plus.svg"),
-        ),
-        ("x", include_str!("../assets/icons/x.svg")),
-        ("rows-3", include_str!("../assets/icons/rows-3.svg")),
-        ("scan", include_str!("../assets/icons/scan.svg")),
-        ("square", include_str!("../assets/icons/square.svg")),
-        (
-            "align-start",
-            include_str!("../assets/icons/text-align-start.svg"),
-        ),
-        (
-            "align-center",
-            include_str!("../assets/icons/text-align-center.svg"),
-        ),
-        (
-            "align-end",
-            include_str!("../assets/icons/text-align-end.svg"),
-        ),
-        ("arrow-down", include_str!("../assets/icons/arrow-down.svg")),
-        (
-            "arrow-right",
-            include_str!("../assets/icons/arrow-right.svg"),
-        ),
-    ]
-    .into_iter()
-    .map(|(k, v)| (k.to_string(), Value::from(v)))
-    .collect();
+    // The editor's own icon files, so rows and controls look the same: the ones the page names, and the layer kinds.
+    let (html, js) = (include_str!("share.html"), include_str!("share.js"));
+    let icons: serde_json::Map<String, Value> = crate::app::ICONS
+        .iter()
+        .filter_map(|&(path, svg)| {
+            let name = path.strip_prefix("icons/")?.strip_suffix(".svg")?;
+            let named = [format!("'{name}'"), format!("\"{name}\"")]
+                .iter()
+                .any(|q| html.contains(q.as_str()) || js.contains(q.as_str()));
+            (named || kinds.contains(path)).then(|| {
+                Some((
+                    name.to_string(),
+                    Value::from(std::str::from_utf8(svg).ok()?),
+                ))
+            })?
+        })
+        .collect();
+    let msg = json!({ "COMMENT_ADD": COMMENT_ADD, "COMMENT_RESULT": COMMENT_RESULT,
+        "FILE_EDIT": FILE_EDIT, "FILE_EDIT_BATCH": FILE_EDIT_BATCH });
     let title = crate::draw::esc(doc["name"].as_str().unwrap_or("Shared design"));
     // `<` only occurs inside JSON strings, so escaping it keeps `</script>` in a label harmless.
-    let data = json!({ "pages": pages, "icons": icons, "comments": all_comments(doc) })
+    let data = json!({ "pages": pages, "icons": icons, "comments": all_comments(doc), "msg": msg })
         .to_string()
         .replace('<', "\\u003c");
+    // The canvas arrow the editor uses (`app::cursor`), tip at (4, 3).
+    let css = format!(
+        "{}.stage,.stage .flabel{{cursor:image-set(url(data:image/png;base64,{}) 2x) 4 3,default}}",
+        include_str!("share.css"),
+        crate::render::base64(include_bytes!("../assets/cursor-arrow.png"))
+    );
     // Splice in order so user text containing a marker is never substituted twice.
     let mut out = String::new();
     let mut rest = include_str!("share.html");
     for (marker, value) in [
         ("__TITLE__", title.as_str()),
-        ("__CSS__", include_str!("share.css")),
+        ("__CSS__", &css),
         ("__TITLE__", &title),
         ("__TITLE__", &title),
         ("__ART__", &art),
@@ -661,8 +653,14 @@ async fn share_font(Path(name): Path<String>) -> impl IntoResponse {
         .into_response()
 }
 
+fn share_routes() -> Router<App> {
+    Router::new()
+        .route("/s/{token}", get(shared))
+        .route("/share-sync/{token}", get(shared_sync))
+        .route("/share-font/{name}", get(share_font))
+}
+
 pub async fn serve(app: App, addr: String) {
-    *ADDR.lock().unwrap() = addr.clone();
     let router = Router::new()
         .route("/sync/{file_id}", get(sync))
         .route("/mcp", axum::routing::any(mcp::handle))
@@ -671,13 +669,13 @@ pub async fn serve(app: App, addr: String) {
             axum::routing::any(mcp::handle_agent),
         )
         .route("/files/{file_id}/html/{node_id}", get(export_html))
-        .route("/s/{token}", get(shared))
-        .route("/share-sync/{token}", get(shared_sync))
-        .route("/share-font/{name}", get(share_font))
         .route("/assets/{file_id}/{name}", get(asset))
+        .merge(share_routes())
         .with_state(app);
     match tokio::net::TcpListener::bind(&addr).await {
         Ok(listener) => {
+            // Only once bound: if another marker holds the port, the agent mustn't drive that one's files.
+            *ADDR.lock().unwrap() = addr.clone();
             println!("marker server on http://{addr} (MCP: http://{addr}/mcp)");
             let _ = axum::serve(listener, router).await;
         }
@@ -689,11 +687,7 @@ pub async fn serve(app: App, addr: String) {
 
 /// Share links get a separate LAN listener with only token-scoped, read-only routes.
 pub async fn serve_shared(app: App, port: u16) {
-    let router = Router::new()
-        .route("/s/{token}", get(shared))
-        .route("/share-sync/{token}", get(shared_sync))
-        .route("/share-font/{name}", get(share_font))
-        .with_state(app);
+    let router = share_routes().with_state(app);
     match tokio::net::TcpListener::bind(("0.0.0.0", port)).await {
         Ok(listener) => {
             *SHARE_PORT.lock().unwrap() = listener.local_addr().map_or(port, |a| a.port());
@@ -783,6 +777,7 @@ mod tests {
         bad("text", json!("x".repeat(2001)));
         bad("author", json!(""));
         bad("author", json!("x".repeat(61)));
+        bad("author", json!(" you "));
         bad("x", json!("1"));
         // Extra fields can't widen the edit.
         let mut sneaky = ok.clone();
@@ -808,5 +803,35 @@ mod tests {
         );
         assert!(page.contains("/share-sync/secret-token"));
         assert!(!page.contains("/sync/design"));
+    }
+
+    #[test]
+    fn the_share_page_has_every_icon_it_names_and_the_editors_layer_icons() {
+        let d = crate::doc::welcome_file("design");
+        let page = super::share_page(&d, "t");
+        let data = page.split_once("id=\"data\"").unwrap().1;
+        let data: Value = serde_json::from_str(
+            &data[data.find('{').unwrap()..data.find("</script>").unwrap()].replace("\\u003c", "<"),
+        )
+        .unwrap();
+        let icons = data["icons"].as_object().unwrap();
+        let src = [include_str!("share.html"), include_str!("share.js")].concat();
+        let named = src
+            .split(['\'', '"'])
+            .skip(1)
+            .step_by(2)
+            .filter(|w| w.starts_with("mk-") || ["file", "hand", "x", "angle"].contains(w));
+        for name in named {
+            assert!(icons.contains_key(name), "{name}");
+        }
+        for n in data["pages"][0]["nodes"].as_array().unwrap() {
+            let kind = n["kind"].as_str().unwrap();
+            let id = n["id"].as_str().unwrap();
+            assert_eq!(
+                format!("icons/{kind}.svg"),
+                crate::canvas::layer_icon(&d, id)
+            );
+            assert!(icons.contains_key(kind), "{kind}");
+        }
     }
 }

@@ -1314,7 +1314,7 @@ fn marker_theme(cx: &mut App) {
 /// marker's icons: our own set, agent logos (`logo-*`, from svgl.app) and Phosphor Light for the rest.
 /// Files are named after the Lucide icon they stand in for, so GPUI Kit's built-in chevrons, checks and close
 /// buttons use them too; marker-only ones are named `mk-*` / `logo-*` and used by path.
-const ICONS: &[(&str, &[u8])] = &[
+pub(crate) const ICONS: &[(&str, &[u8])] = &[
     (
         "icons/a-large-small.svg",
         include_bytes!("../../assets/icons/a-large-small.svg"),

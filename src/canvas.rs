@@ -543,6 +543,51 @@ pub fn parent_of(doc: &Value, id: &str) -> Option<String> {
     )
 }
 
+/// The root of the instance `id` belongs to (the topmost linked node above it), if any.
+pub fn instance_root(doc: &Value, id: &str) -> Option<String> {
+    let mut found = None;
+    let mut cur = Some(id.to_string());
+    while let Some(c) = cur {
+        if doc["nodes"][c.as_str()]["componentId"].is_string() {
+            found = Some(c.clone());
+        }
+        cur = parent_of(doc, &c);
+    }
+    found
+}
+
+/// The layer kind's icon, for the editor's layer list and the share page: thin-line 16 px glyphs that show a
+/// frame's layout direction, as Paper does.
+pub fn layer_icon(doc: &Value, id: &str) -> &'static str {
+    let n = &doc["nodes"][id];
+    if n["isComponent"] == true {
+        return "icons/component.svg";
+    }
+    if n["componentId"].is_string() && instance_root(doc, id).as_deref() == Some(id) {
+        return "icons/diamond.svg";
+    }
+    if n["textValue"].is_string() {
+        return "icons/mk-layer-text.svg";
+    }
+    if n["pathData"].is_string() {
+        return "icons/pen-tool.svg";
+    }
+    let s = &n["styles"];
+    let root = parent_of(doc, id).is_some_and(|p| {
+        doc["pages"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|q| q["id"] == *p)
+    });
+    match (s["display"].as_str(), s["flexDirection"].as_str()) {
+        (Some("flex"), Some("column" | "column-reverse")) => "icons/mk-layer-column.svg",
+        (Some("flex"), _) => "icons/mk-layer-row.svg",
+        _ if root => "icons/mk-layer-artboard.svg",
+        _ => "icons/mk-layer-box.svg",
+    }
+}
+
 pub fn styles(doc: &Value, id: &str) -> Map<String, Value> {
     doc["nodes"][id]["styles"]
         .as_object()

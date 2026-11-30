@@ -603,7 +603,7 @@ fn page_and_mcp(ws: &mut Workspace, window: &mut Window, cx: &mut Cx) -> impl In
             ),
         )
         .child(
-            section("MCP", None, cx).child(
+            section("Share", None, cx).child(
                 v_flex()
                     .gap_1()
                     .child(
@@ -634,7 +634,6 @@ fn page_and_mcp(ws: &mut Workspace, window: &mut Window, cx: &mut Cx) -> impl In
                         Button::new("share-reset")
                             .xsmall()
                             .w_full()
-                            .ghost()
                             .label("Reset share link")
                             .tooltip("Old links stop working; the next share makes a new one")
                             .on_click(move |_, window, cx| {
@@ -645,16 +644,16 @@ fn page_and_mcp(ws: &mut Workspace, window: &mut Window, cx: &mut Cx) -> impl In
                                 };
                                 window.push_notification(msg, cx);
                             })
-                    })
-                    .child(
-                        Button::new("connect-agents")
-                            .xsmall()
-                            .w_full()
-                            .label("Connect more agents")
-                            .on_click(move |_, window, cx| {
-                                super::connect::open(&entity, window, cx)
-                            }),
-                    ),
+                    }),
+            ),
+        )
+        .child(
+            section("MCP", None, cx).child(
+                Button::new("connect-agents")
+                    .xsmall()
+                    .w_full()
+                    .label("Connect more agents")
+                    .on_click(move |_, window, cx| super::connect::open(&entity, window, cx)),
             ),
         )
 }

@@ -8,7 +8,8 @@ const ic = (name, cls = '') => `<span class="ic ${cls}">${D.icons[name] || ''}</
 document.querySelectorAll('.ic[data-i]').forEach(e => e.innerHTML = D.icons[e.dataset.i] || '');
 
 let pi = 0, s = 1, tx = 0, ty = 0, sel = null, hov = null, tool = 'select', space = false;
-let nodes = [], byId = {}, kids = {}, labels = [], open = new Set(), comments = D.comments, pop = null, sock = null;
+const { COMMENT_ADD, COMMENT_RESULT, FILE_EDIT, FILE_EDIT_BATCH } = D.msg;
+let stale = false, nodes = [], byId = {}, kids = {}, labels = [], open = new Set(), comments = D.comments, pop = null, sock = null;
 
 // ---- view ----
 const key = 'share-view' + location.pathname;
@@ -36,13 +37,12 @@ function hit(cx, cy) { const r = stage.getBoundingClientRect(), x = (cx - r.left
 
 // ---- sidebar ----
 function pagesList() {
-  $('#pages').innerHTML = $('#pages-toggle').getAttribute('aria-expanded') === 'false' ? '' : PAGES.map((p, i) => `<button class="row page-row${i === pi ? ' on' : ''}" data-p="${i}">${ic('file')}<span class="name">${esc(p.label)}</span>${ic('check', 'tick')}</button>`).join('');
+  $('#pages').innerHTML = $('#pages-toggle').getAttribute('aria-expanded') === 'false' ? '' : PAGES.map((p, i) => `<button class="row page-row${i === pi ? ' on' : ''}" data-p="${i}">${ic('file')}<span class="name">${esc(p.label)}</span>${ic('mk-check', 'tick')}</button>`).join('');
 }
 function tree() {
   const row = (n, depth) => {
     const has = (kids[n.id] || []).length, isOpen = open.has(n.id), inside = sel && n.id !== sel && within(n.id, sel);
-    const kind = n.kind === 'text' ? 'Aa' : ic(n.kind);
-    return `<div class="row${sel === n.id ? ' on' : inside ? ' inside' : ''}" role="treeitem" data-id="${esc(n.id)}" style="padding-left:${6 + depth * 16}px"${has ? ` aria-expanded="${isOpen}"` : ''}><span class="caret">${has ? ic(isOpen ? 'chevron-down' : 'chevron-right', 'chev') : ''}</span><span class="kind${n.kind === 'component' || n.kind === 'diamond' ? ' linked' : ''}">${kind}</span><span class="name">${esc(n.label)}</span>${n.locked ? `<span class="lockmark">${ic('lock')}</span>` : ''}</div>`
+        return `<div class="row${sel === n.id ? ' on' : inside ? ' inside' : ''}" role="treeitem" data-id="${esc(n.id)}" style="padding-left:${6 + depth * 16}px"${has ? ` aria-expanded="${isOpen}"` : ''}><span class="caret">${has ? ic(isOpen ? 'mk-caret-down' : 'mk-caret-right', 'chev') : ''}</span><span class="kind${n.kind === 'component' || n.kind === 'diamond' ? ' linked' : ''}">${ic(n.kind)}</span><span class="name">${esc(n.label)}</span>${n.locked ? `<span class="lockmark">${ic('mk-lock')}</span>` : ''}</div>`
       + (has && isOpen ? kids[n.id].map(c => row(byId[c], depth + 1)).join('') : '');
   };
   $('#tree').innerHTML = nodes.filter(n => !n.parent).map(n => row(n, 0)).join('');
@@ -54,7 +54,7 @@ function within(id, anc) { for (let n = byId[id]; n; n = byId[n.parent]) if (n.i
 const field = (p, v, end, sw) => `<div class="f">${sw ? `<span class="sw" style="background:${esc(sw)}"></span>` : p ? (p.startsWith('<') ? p : `<span class="p">${p}</span>`) : ''}<span class="v" title="${esc(v)}">${esc(v)}</span>${end ? `<span class="end">${esc(end)}</span>` : ''}</div>`;
 const sec = (title, inner, action = '') => `<div class="sec"><div class="sec-title">${title}${action}</div>${inner}</div>`;
 const r = (...xs) => `<div class="r">${xs.join('')}</div>`;
-const check = (label, on) => `<div class="check"><span class="box16${on ? ' on' : ''}">${on ? ic('check') : ''}</span>${label}</div>`;
+const check = (label, on) => `<div class="check"><span class="box16${on ? ' on' : ''}">${on ? ic('mk-check') : ''}</span>${label}</div>`;
 const color = v => /^#?[0-9a-f]{3,8}$/i.test(v) ? v.replace('#', '').toUpperCase() : v;
 const alpha = v => { const m = /^#?[0-9a-f]{8}$/i.test(v) && v.replace('#', '').slice(6); return m ? Math.round(parseInt(m, 16) / 2.55) + '%' : '100%'; };
 const px = v => v == null ? 0 : typeof v === 'number' ? num(v) : String(v).replace(/px$/, '');
@@ -64,7 +64,7 @@ function props() {
   if (tool === 'comment') return commentList();
   const n = byId[sel], el = $('#props');
   if (!n) { const bg = PAGES[pi]?.bg || '#282828'; el.innerHTML = sec('Page', field('', color(bg), '100%', bg)); return; }
-  const st = n.styles || {}, rs = n.resolved || {}, text = n.kind === 'text', flex = st.display === 'flex', root = !n.parent;
+  const st = n.styles || {}, rs = n.resolved || {}, text = n.kind === 'mk-layer-text', flex = st.display === 'flex', root = !n.parent;
   const size = k => mode(st[k]) === 'Fixed' ? num(n[k[0]]) : mode(st[k]);
   const clip = !text && (st.overflow === 'hidden' || (root && st.overflow == null));
   let h = sec('Layout', r(field('X', num(n.rx)), field('Y', num(n.ry)), field(ic('angle', 'p'), (parseFloat(st.rotate) || 0) + '°'))
@@ -78,7 +78,7 @@ function props() {
     const pad = String(st.padding ?? 0).trim().split(/\s+/).map(px), [pt, pr] = [pad[0], pad[1] ?? pad[0]];
     h += sec('Flex', `<div class="r">${grid}<div style="display:flex;flex-direction:column;gap:8px">`
       + `<div class="seg"><span class="${col ? 'on' : ''}">${ic('arrow-down')}</span><span class="${col ? '' : 'on'}">${ic('arrow-right')}</span></div>${field(ic('columns-3', 'p'), px(st.gap))}</div></div>`
-      + r(field(ic('pad-x', 'p'), st.paddingLeft ?? pr), field(ic('pad-y', 'p'), st.paddingTop ?? pt)) + (text ? '' : check('Clip content', clip)));
+      + r(field(ic('mk-pad-x', 'p'), st.paddingLeft ?? pr), field(ic('mk-pad-y', 'p'), st.paddingTop ?? pt)) + (text ? '' : check('Clip content', clip)));
   }
   if (!text) { const rad = px(st.borderRadius), max = Math.min(n.w, n.h) / 2 || 1; h += sec('Radius', r(`<div class="track" style="flex:1.6;align-self:center"><i style="width:${Math.min(100, (parseFloat(rad) || 0) / max * 100)}%"></i></div>`, field('', rad))); }
   if (text) {
@@ -86,9 +86,9 @@ function props() {
     h += sec('Typography', r(field('Size', px(st.fontSize ?? 16)), `<span class="pill" style="flex:.8">${WEIGHT[st.fontWeight ?? 400] || st.fontWeight}</span>`)
       + (st.fontFamily ? field('', st.fontFamily) : '')
       + r(field('Line', st.lineHeight ?? 'Auto'), field('Spacing', st.letterSpacing ?? 0))
-      + `<div class="aligns">${['start', 'center', 'end'].map(a => `<span class="${a === ta ? 'on' : ''}">${ic('align-' + a)}</span>`).join('')}</div>`);
+      + `<div class="aligns">${Object.entries({ start: 'text-align-start', center: 'text-align-center', end: 'text-align-end' }).map(([a, icon]) => `<span class="${a === ta ? 'on' : ''}">${ic(icon)}</span>`).join('')}</div>`);
   }
-  h += sec('Blending', r(field(ic('checker', 'p'), Math.round((st.opacity ?? 1) * 100) + '%'), field(ic('droplet', 'p'), cap(st.mixBlendMode || 'normal'))));
+  h += sec('Blending', r(field(ic('mk-checker', 'p'), Math.round((st.opacity ?? 1) * 100) + '%'), field(ic('droplet', 'p'), cap(st.mixBlendMode || 'normal'))));
   const fill = text ? st.color : st.background ?? st.backgroundImage;
   if (fill != null) { const sw = text ? rs.color : rs.background ?? rs.backgroundImage; h += sec('Fill', (text ? '' : `<span class="pill" style="align-self:flex-start">${fillKind(fill)}</span>`) + field('', color(fill), alpha(sw || ''), sw || fill)); }
   for (const [k, t] of [['border', 'Border'], ['outline', 'Outline'], ['boxShadow', 'Shadow']]) if (st[k]) h += sec(t, field('', st[k]));
@@ -119,7 +119,7 @@ function showPage(i, view) {
   for (const n of nodes) if (n.parent) (kids[n.parent] ??= []).push(n.id);
   open = new Set(view?.open ?? nodes.filter(n => !n.parent).map(n => n.id));
   $('#labels').innerHTML = '';
-  labels = nodes.filter(n => !n.parent && n.kind !== 'text').map(n => { const el = document.createElement('div'); el.className = 'flabel'; el.textContent = n.label; el.onclick = () => select(n.id); $('#labels').append(el); return [el, n]; });
+  labels = nodes.filter(n => !n.parent && n.kind !== 'mk-layer-text').map(n => { const el = document.createElement('div'); el.className = 'flabel'; el.textContent = n.label; el.onclick = () => select(n.id); $('#labels').append(el); return [el, n]; });
   pagesList(); hov = null; pop = null;
   if (view) { s = view.s; tx = view.tx; ty = view.ty; } else fit();
   select(view?.sel); apply();
@@ -141,7 +141,7 @@ $('#tree').onclick = e => {
 $('#tree').onpointerover = e => { const row = e.target.closest('.row'); hov = row ? row.dataset.id : null; overlay(); };
 $('#tree').onpointerleave = () => { hov = null; overlay(); };
 $('#pages').onclick = e => { const b = e.target.closest('[data-p]'); if (b) showPage(+b.dataset.p); };
-$('#pages-toggle').onclick = () => { const b = $('#pages-toggle'), o = b.getAttribute('aria-expanded') === 'true'; b.setAttribute('aria-expanded', !o); b.querySelector('.ic').innerHTML = D.icons[o ? 'chevron-right' : 'chevron-down']; pagesList(); };
+$('#pages-toggle').onclick = () => { const b = $('#pages-toggle'), o = b.getAttribute('aria-expanded') === 'true'; b.setAttribute('aria-expanded', !o); b.querySelector('.ic').innerHTML = D.icons[o ? 'mk-caret-right' : 'mk-caret-down']; pagesList(); };
 const sidebar = on => { app.classList.toggle('no-left', !on); save(); };
 $('#collapse').onclick = () => sidebar(false); $('#expand').onclick = () => sidebar(true);
 $('#t-select').onclick = () => setTool('select'); $('#t-hand').onclick = () => setTool('hand'); $('#t-comment').onclick = () => setTool('comment');
@@ -195,7 +195,7 @@ function placePop() {
   const b = stage.getBoundingClientRect(), w = Math.min(340, b.width - 24);
   el.hidden = false; el.style.left = Math.max(12, Math.min(x * s + tx + 32, b.width - w - 12)) + 'px'; el.style.top = Math.max(12, Math.min(y * s + ty - 35, b.height - el.offsetHeight - 12)) + 'px';
 }
-function closePop() { pop = null; $('#pop').hidden = true; pins(); if (tool === 'comment') props(); }
+function closePop() { if (stale) return location.reload(); pop = null; $('#pop').hidden = true; pins(); if (tool === 'comment') props(); }
 function newComment(x, y, node) {
   pop = { kind: 'new', x, y, node }; const name = getName();
   $('#pop-body').innerHTML = (name ? '' : '<input id="c-name" placeholder="Your name" maxlength="60" autocomplete="name">')
@@ -213,8 +213,14 @@ function send() {
   if (!text) return fail('Write a comment first.');
   if (sock?.readyState !== 1) return fail("Not connected to the designer's app. Try again in a moment.");
   setName(name);
-  sock.send(JSON.stringify({ $t: 20, page: PAGES[pi].id, x: pop.node && byId[pop.node] ? pop.x - byId[pop.node].x : pop.x, y: pop.node && byId[pop.node] ? pop.y - byId[pop.node].y : pop.y, node: pop.node || undefined, text, author: name }));
-  closePop();
+  $('#c-send').disabled = true;
+  sock.send(JSON.stringify({ $t: COMMENT_ADD, page: PAGES[pi].id, x: pop.node && byId[pop.node] ? pop.x - byId[pop.node].x : pop.x, y: pop.node && byId[pop.node] ? pop.y - byId[pop.node].y : pop.y, node: pop.node || undefined, text, author: name }));
+}
+// The server's answer to a comment: close the popover, or say why it wasn't saved.
+function sent(m) {
+  if (pop?.kind !== 'new') return;
+  if (!m.error) return closePop();
+  $('#c-send').disabled = false; const err = $('#c-err'); err.textContent = m.error; err.hidden = false; placePop();
 }
 function openThread(id) {
   const c = comments.find(c => c.id === id); if (!c) return;
@@ -243,14 +249,17 @@ function onComment(e) {
 function connect(url) {
   sock = new WebSocket('ws' + location.protocol.slice(4) + '//' + location.host + url);
   sock.onmessage = e => {
-    const m = JSON.parse(e.data); if (m.$t !== 6 && m.$t !== 15) return;
+    const m = JSON.parse(e.data); if (m.$t === COMMENT_RESULT) return sent(m);
+    if (m.$t !== FILE_EDIT && m.$t !== FILE_EDIT_BATCH) return;
     const edits = m.edits || [m.edit];
-    if (!edits.every(x => /^\/comments\/[^/]+/.test(x?.path || ''))) return location.reload();
+    // The design changed: reload, but not over a comment that's being written.
+    if (!edits.every(x => /^\/comments\/[^/]+/.test(x?.path || ''))) { stale = true; if (pop?.kind !== 'new') location.reload(); return; }
     edits.forEach(onComment);
     if (pop?.kind === 'open' && !comments.some(c => c.id === pop.id && c.resolved !== true)) pop = null;
     overlay(); if (tool === 'comment') props();
   };
-  sock.onclose = () => setTimeout(() => connect(url), 2000);
+  // Reconnect while the link works; once it's reset, reload to show that.
+  sock.onclose = () => setTimeout(() => fetch(location.href, { method: 'HEAD' }).then(r => r.ok ? connect(url) : location.reload(), () => connect(url)), 2000);
 }
 
 let view = null; try { view = JSON.parse(sessionStorage.getItem(key)); } catch (e) {}
