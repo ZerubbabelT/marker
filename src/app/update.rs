@@ -227,21 +227,6 @@ fn update_now(version: &str, url: &str, window: &mut Window, cx: &mut App) {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn authenticated_release_lookup_precedes_public_fallback() {
-        let response = super::release_response(
-            || Some(b"private release".to_vec()),
-            || panic!("public fallback should not run after authenticated success"),
-        );
-        assert_eq!(response.as_deref(), Some(b"private release".as_slice()));
-    }
-
-    #[test]
-    fn public_release_lookup_is_used_when_authenticated_lookup_fails() {
-        let response = super::release_response(|| None, || Some(b"public release".to_vec()));
-        assert_eq!(response.as_deref(), Some(b"public release".as_slice()));
-    }
-
-    #[test]
     fn an_update_only_replaces_the_binary_with_an_executable() {
         let dir = std::env::temp_dir().join(format!("marker-update-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();

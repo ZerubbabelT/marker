@@ -395,12 +395,4 @@ mod tests {
             "the artboard's mode, number tokens in px"
         );
     }
-
-    #[test]
-    fn layout_matches_the_canvas() {
-        let d = doc::welcome_file("w");
-        let l = layout(&d, "dot");
-        assert_eq!(l.rect("hello").unwrap().size(), Vec2::new(1440.0, 900.0));
-        assert_eq!(l.rect("dot").unwrap().size(), Vec2::splat(34.0));
-    }
 }

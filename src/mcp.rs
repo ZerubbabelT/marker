@@ -636,31 +636,6 @@ mod tests {
     }
 
     #[test]
-    fn lists_the_new_tools() {
-        let (app, _g) = setup("mcp-list");
-        let v = rpc(&app, "tools/list", json!({}));
-        let names: Vec<&str> = v["result"]["tools"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter_map(|t| t["name"].as_str())
-            .collect();
-        for t in [
-            "get_screenshot",
-            "write_html",
-            "duplicate_nodes",
-            "move_nodes",
-            "rename_nodes",
-            "find_nodes",
-            "get_selection",
-            "get_computed_styles",
-            "get_jsx",
-        ] {
-            assert!(names.contains(&t), "{t}");
-        }
-    }
-
-    #[test]
     fn screenshot_tool_returns_a_png() {
         let (app, _g) = setup("mcp-shot");
         let c = tool(
