@@ -69,9 +69,10 @@ async function addComment(req, env, token) {
 
 // Only these fields are kept. marker checks them again before they reach the file.
 function check(m) {
-  const text = str(m?.text).trim(), author = str(m?.author).trim(), page = str(m?.page), node = str(m?.node);
-  // The app shows the designer's own comments as "You".
-  if (!text || text.length > 2000 || !author || author.length > 60 || author.toLowerCase() === 'you') return null;
+  const text = str(m?.text).trim(), name = str(m?.author).trim(), page = str(m?.page), node = str(m?.node);
+  // A name is optional. "You" is how the app shows the designer's own comments, so nobody else gets it.
+  const author = !name || name.toLowerCase() === 'you' ? 'Guest' : name;
+  if (!text || text.length > 2000 || author.length > 60) return null;
   if (!page || page.length > 64 || node.length > 64 || !Number.isFinite(m.x) || !Number.isFinite(m.y)) return null;
   const id = 'c' + crypto.randomUUID().replaceAll('-', '');
   return { id, page, node: node || undefined, x: m.x, y: m.y, text, author, at: Math.floor(Date.now() / 1000) };

@@ -162,6 +162,9 @@ stage.addEventListener('pointerup', e => {
   }
   drag = null; stage.classList.remove('panning');
 });
+// After a tap the browser also sends mouse events. On a phone they land on the comment box that just opened under
+// the finger and take its focus, so skip them.
+stage.addEventListener('touchend', e => { if (tool === 'comment' && !e.target.closest('.flabel,.pin,.pop')) e.preventDefault(); });
 stage.addEventListener('pointerleave', () => { if (hov) { hov = null; overlay(); } });
 stage.addEventListener('wheel', e => { e.preventDefault(); const b = stage.getBoundingClientRect(); if (e.ctrlKey || e.metaKey) zoomTo(s * Math.exp(-e.deltaY * .01), e.clientX - b.left, e.clientY - b.top); else { tx -= e.shiftKey && !e.deltaX ? e.deltaY : e.deltaX; ty -= e.shiftKey && !e.deltaX ? 0 : e.deltaY; apply(); } }, { passive: false });
 addEventListener('keydown', e => {
@@ -198,10 +201,10 @@ function placePop() {
 function closePop() { pop = null; $('#pop').hidden = true; pins(); if (tool === 'comment') props(); }
 function newComment(x, y, node) {
   pop = { kind: 'new', x, y, node }; const name = getName();
-  $('#pop-body').innerHTML = (name ? '' : '<input id="c-name" placeholder="Your name" maxlength="60" autocomplete="name">')
+  $('#pop-body').innerHTML = (name ? '' : '<input id="c-name" placeholder="Your name (optional)" maxlength="60" autocomplete="name">')
     + '<textarea id="c-text" rows="3" maxlength="2000" placeholder="Leave a comment"></textarea>'
-    + `<div class="pop-actions"><span>${name ? `as ${esc(name)} · <button class="link" id="c-rename">change</button>` : 'The designer sees your name'}</span><button class="btn" id="c-send">Send</button></div><div class="err" id="c-err" hidden></div>`;
-  placePop(); pins(); ($('#c-name') || $('#c-text')).focus();
+    + `<div class="pop-actions"><span>${name ? `as ${esc(name)} · <button class="link" id="c-rename">change</button>` : ''}</span><button class="btn" id="c-send">Send</button></div><div class="err" id="c-err" hidden></div>`;
+  placePop(); pins(); $('#c-text').focus();
   $('#c-rename')?.addEventListener('click', () => { setName(''); newComment(x, y, node); });
   $('#c-send').onclick = send;
   $('#c-text').onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } };
@@ -209,7 +212,6 @@ function newComment(x, y, node) {
 function send() {
   const name = ($('#c-name')?.value ?? getName()).trim(), text = $('#c-text').value.trim(), err = $('#c-err');
   const fail = m => { err.textContent = m; err.hidden = false; placePop(); };
-  if (!name) return fail('Add your name so the designer knows who it is from.');
   if (!text) return fail('Write a comment first.');
   setName(name);
   const on = byId[pop.node], btn = $('#c-send'), mine = pop;
