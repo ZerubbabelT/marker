@@ -99,7 +99,7 @@ impl App {
 
     /// Apply edits on the server (the authority), persist, and broadcast to everyone except `from`.
     pub fn apply(&self, file_id: &str, from: u64, edits: &[Value]) -> usize {
-        self.with_room(file_id, |room| {
+        let n = self.with_room(file_id, |room| {
             let applied: Vec<Value> = edits
                 .iter()
                 .filter(|e| doc::apply_edit(&mut room.doc, e))
@@ -111,7 +111,11 @@ impl App {
                 let _ = room.tx.send((from, msg.to_string()));
             }
             applied.len()
-        })
+        });
+        if n > 0 && hosted(file_id).is_some() {
+            crate::host::queue(self, file_id);
+        }
+        n
     }
 
     /// `apply`, plus what the edits imply for components, worked out against the room's current doc.
@@ -415,7 +419,7 @@ async fn export_html(
     Html(doc::to_html(&app.doc(&file_id), &node_id)).into_response()
 }
 
-/// The file's share token: unguessable, and the same every time until `reset_share`.
+/// The file's share token: unguessable, and the same every time until `stop_sharing`.
 fn share_token(file_id: &str) -> Option<String> {
     if !valid_id(file_id) {
         return None;
@@ -432,23 +436,130 @@ fn share_token(file_id: &str) -> Option<String> {
     Some(token)
 }
 
-/// Stops every link to the file (local and public); the next share makes a new one.
-// ponytail: viewers already connected keep their live socket until they reload.
-pub fn reset_share(file_id: &str) -> bool {
-    valid_id(file_id)
-        && std::fs::remove_file(data_dir().join("shares").join(format!("{file_id}.txt"))).is_ok()
+fn hosted_flag(file_id: &str) -> PathBuf {
+    data_dir().join("shares").join(format!("{file_id}.hosted"))
 }
 
-/// A share link that works outside the local network, through a tunnel (see `tunnel`). Slow the first
-/// time; call it off the UI thread. `stable`: the address will be the same next time.
-pub fn public_share_url(file_id: &str) -> Result<(String, bool), String> {
-    let token = share_token(file_id).ok_or("Could not create share link")?;
-    let port = *SHARE_PORT.lock().unwrap();
-    if port == 0 {
-        return Err("The share server isn't running".into());
+/// A file with a public copy on the share Worker, kept up to date as the file changes.
+pub struct Hosted {
+    /// Unix seconds when the link stops working; None for never. Stored as the flag file's text.
+    pub expires: Option<u64>,
+}
+
+pub fn hosted(file_id: &str) -> Option<Hosted> {
+    let text = std::fs::read_to_string(hosted_flag(file_id)).ok()?;
+    valid_id(file_id).then(|| Hosted {
+        expires: text.trim().parse().ok(),
+    })
+}
+
+pub fn now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+/// The choices for how long a public link lasts, in days; None never expires.
+pub const LIFETIMES: [(&str, Option<u64>); 4] = [
+    ("Never", None),
+    ("1 day", Some(1)),
+    ("7 days", Some(7)),
+    ("30 days", Some(30)),
+];
+
+/// Uploads, stops and their flag changes run one at a time, so a late upload can't revive a stopped link.
+static HOSTING: Mutex<()> = Mutex::new(());
+
+/// Stops every link to the file (local and public); sharing again makes a new one. Deletes the public
+/// copy first, and keeps everything if that fails, so stopping never leaves a page online. Blocks on the network.
+// ponytail: viewers already connected keep their live socket until they reload.
+pub fn stop_sharing(file_id: &str) -> Result<&'static str, String> {
+    let _one = HOSTING.lock().unwrap();
+    let token_file = data_dir().join("shares").join(format!("{file_id}.txt"));
+    let token = valid_id(file_id).then(|| std::fs::read_to_string(&token_file).ok());
+    let Some(token) = token.flatten() else {
+        return Ok("This file isn't shared");
+    };
+    if hosted(file_id).is_some() {
+        crate::host::host()?.delete(token.trim())?;
+        let _ = std::fs::remove_file(hosted_flag(file_id));
+        crate::host::set_stale(file_id, None);
     }
-    let p = crate::tunnel::open(port)?;
-    Ok((format!("{}/s/{token}", p.base), p.stable))
+    std::fs::remove_file(token_file).map_err(|e| e.to_string())?;
+    Ok("Stopped sharing. Old links no longer work")
+}
+
+/// A link that works anywhere, even with marker closed: uploads the share page to the share Worker
+/// (see `host`) and keeps it updated as the file changes. Keeps the link's expiry; a new one never expires.
+/// Blocks on the network.
+pub fn public_share_url(app: &App, file_id: &str) -> Result<String, String> {
+    let host = crate::host::host()?;
+    let _one = HOSTING.lock().unwrap();
+    let token = share_token(file_id).ok_or("Could not create share link")?;
+    let expires = hosted(file_id).and_then(|h| h.expires);
+    host.put(
+        &token,
+        &share_page(&app.doc(file_id), &token, false),
+        expires,
+    )?;
+    let flag = expires.map(|e| e.to_string()).unwrap_or_default();
+    std::fs::write(hosted_flag(file_id), flag).map_err(|e| e.to_string())?;
+    crate::host::set_stale(file_id, None);
+    Ok(format!("{}/s/{token}", host.base))
+}
+
+/// Sets when the file's public link stops working, counted from now. Blocks on the network.
+pub fn set_share_lifetime(
+    app: &App,
+    file_id: &str,
+    days: Option<u64>,
+) -> Result<&'static str, String> {
+    let host = crate::host::host()?;
+    let _one = HOSTING.lock().unwrap();
+    if hosted(file_id).is_none() {
+        return Err("Share publicly first".into());
+    }
+    let token = share_token(file_id).ok_or("Could not read share link")?;
+    let expires = days.map(|d| now() + d * 86_400);
+    host.put(
+        &token,
+        &share_page(&app.doc(file_id), &token, false),
+        expires,
+    )?;
+    let flag = expires.map(|e| e.to_string()).unwrap_or_default();
+    std::fs::write(hosted_flag(file_id), flag).map_err(|e| e.to_string())?;
+    Ok(if days.is_some() {
+        "Public link expiry updated"
+    } else {
+        "Public link no longer expires"
+    })
+}
+
+/// Re-uploads a hosted file's share page; nothing if its link was stopped or has expired.
+pub fn upload_share(app: &App, file_id: &str) -> Result<(), String> {
+    let _one = HOSTING.lock().unwrap();
+    let Some(Hosted { expires }) = hosted(file_id) else {
+        return Ok(());
+    };
+    if expires.is_some_and(|e| e <= now()) {
+        let _ = std::fs::remove_file(hosted_flag(file_id));
+        return Ok(());
+    }
+    let token = share_token(file_id).ok_or("Could not read share link")?;
+    crate::host::host()?.put(
+        &token,
+        &share_page(&app.doc(file_id), &token, false),
+        expires,
+    )
+}
+
+/// Uploads every hosted file once, so a link left stale when marker last quit catches up.
+pub fn refresh_hosted(app: &App) {
+    for file in list_files() {
+        if hosted(&file).is_some() {
+            crate::host::queue(app, &file);
+        }
+    }
 }
 
 /// Link for read-only viewing on the local network.
@@ -473,7 +584,7 @@ async fn shared(Path(token): Path<String>, State(app): State<App>) -> impl IntoR
         return (axum::http::StatusCode::NOT_FOUND, "share not found").into_response();
     };
     let doc = app.doc(&file_id);
-    Html(share_page(&doc, &token)).into_response()
+    Html(share_page(&doc, &token, true)).into_response()
 }
 
 fn shared_file_id(token: &str) -> Option<String> {
@@ -599,7 +710,8 @@ fn share_comment(doc: &Value, msg: &Value) -> Option<Value> {
 
 /// Read-only viewer laid out like the desktop editor: each page's root frames as server-rendered SVG, plus
 /// every laid-out node's box and styles as JSON so the page draws the layer tree, selection and properties.
-fn share_page(doc: &Value, token: &str) -> String {
+/// `live`: served by marker, with a socket for updates and comments; otherwise a hosted snapshot.
+fn share_page(doc: &Value, token: &str, live: bool) -> String {
     let tokens = crate::canvas::tokens(doc);
     let (mut art, mut pages) = (String::new(), Vec::new());
     let mut kinds = std::collections::HashSet::new();
@@ -675,7 +787,7 @@ fn share_page(doc: &Value, token: &str) -> String {
         "FILE_EDIT": FILE_EDIT, "FILE_EDIT_BATCH": FILE_EDIT_BATCH });
     let title = crate::draw::esc(doc["name"].as_str().unwrap_or("Shared design"));
     // `<` only occurs inside JSON strings, so escaping it keeps `</script>` in a label harmless.
-    let data = json!({ "pages": pages, "icons": icons, "comments": all_comments(doc), "msg": msg })
+    let data = json!({ "pages": pages, "icons": icons, "comments": all_comments(doc), "msg": msg, "live": live })
         .to_string()
         .replace('<', "\\u003c");
     // The canvas arrow the editor uses (`app::cursor`), tip at (4, 3).
@@ -969,12 +1081,18 @@ mod tests {
         assert_ne!(token, "design");
         assert_eq!(super::shared_file_id(token).as_deref(), Some("design"));
         assert!(super::shared_file_id("not-a-token").is_none());
-        // Resetting kills the old link and the next share gets a new one.
-        assert!(super::reset_share("design"));
+        // Stopping kills the old link and the next share gets a new one.
+        assert_eq!(
+            super::stop_sharing("design"),
+            Ok("Stopped sharing. Old links no longer work")
+        );
         assert!(super::shared_file_id(token).is_none());
         let next = super::share_url("design").unwrap();
         assert_ne!(next, first);
-        assert!(!super::reset_share("../design"));
+        assert_eq!(
+            super::stop_sharing("../design"),
+            Ok("This file isn't shared")
+        );
     }
 
     #[test]
@@ -1055,7 +1173,7 @@ mod tests {
     #[test]
     fn shared_page_renders_pages_and_uses_only_the_read_only_socket() {
         let d = crate::doc::welcome_file("design");
-        let page = super::share_page(&d, "secret-token");
+        let page = super::share_page(&d, "secret-token", true);
         assert!(page.contains("Hello, World"));
         assert!(page.contains("Read only"));
         assert!(page.contains("class=world"));
@@ -1072,7 +1190,7 @@ mod tests {
     #[test]
     fn the_share_page_has_every_icon_it_names_and_the_editors_layer_icons() {
         let d = crate::doc::welcome_file("design");
-        let page = super::share_page(&d, "t");
+        let page = super::share_page(&d, "t", true);
         let data = page.split_once("id=\"data\"").unwrap().1;
         let data: Value = serde_json::from_str(
             &data[data.find('{').unwrap()..data.find("</script>").unwrap()].replace("\\u003c", "<"),

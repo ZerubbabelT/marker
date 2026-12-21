@@ -1,0 +1,12 @@
+# Hosts marker's public share links: marker PUTs a rendered share page, anyone with the link GETs it.
+# Deploy: see README.md next to this file.
+name = "marker-share"
+main = "index.js"
+compatibility_date = "2026-11-01"
+
+# The share page loads its fonts from /share-font/<name>.
+assets = { directory = "../assets/fonts", binding = "FONTS" }
+
+[[r2_buckets]]
+binding = "SHARES"
+bucket_name = "marker-shares"

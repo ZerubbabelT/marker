@@ -232,6 +232,7 @@ impl Workspace {
             .detach();
             Arc::new(move || notify.notify_one())
         };
+        crate::host::on_change(wake.clone());
         let agent = agent::AgentPanel::new(window, cx);
         let mut ws = Workspace {
             server,
