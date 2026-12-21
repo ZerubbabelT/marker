@@ -1,8 +1,10 @@
 # marker-share
 
-The Cloudflare Worker that hosts marker's public share links. When you click Share publicly, marker uploads the share page to `PUT /s/<token>`, and anyone with the link reads it at `GET /s/<token>`, even while your laptop is off. The page changes only when you click Update public link, which uploads it again to the same address. Stop sharing sends `DELETE`.
+The Cloudflare Worker that hosts marker's public share links. Create public link uploads the share page to `PUT /s/<token>`, and anyone with the link reads it at `GET /s/<token>`, even while your laptop is off. The page changes only when you click Publish edits, which uploads it again to the same address. Stop sharing sends `DELETE`.
 
-Pages are stored in the KV namespace whose id is pinned in `wrangler.toml`.
+Viewers leave comments with `POST /s/<token>/comments`. They wait here, visible to other viewers, and marker adds them to the file when you open it, pick the Comment tool, publish or stop sharing. Publishing bakes them into the page and removes them from here.
+
+Everything is stored in the KV namespace whose id is pinned in `wrangler.toml`. To try it locally: `npx wrangler dev --var UPLOAD_SECRET:test`.
 
 ## Deploy
 
@@ -24,4 +26,7 @@ printf 'https://marker-share.<you>.workers.dev\n<secret>\n' > ~/.local/share/mar
 
 ## Limits
 
-KV's free plan allows 1,000 writes a day, and each share or update is one write. An update can take up to a minute to reach viewers in other regions.
+- KV's free plan allows 1,000 writes a day. Each publish and each comment is one.
+- It also allows 1,000 list calls a day. Each page view, comment and check for comments is one.
+- An update, or someone else's comment, can take up to a minute to reach viewers in other regions.
+- Each link takes about 10 comments a minute, and holds 100 until you publish again.

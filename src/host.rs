@@ -1,6 +1,8 @@
 //! Public share links, hosted: marker uploads a file's rendered share page to a Cloudflare Worker you run
 //! (`worker/`), so the link works while this machine is off. `<data>/share-host.txt` holds the Worker's
 //! URL on the first line and its upload secret on the second. The page changes only when you share again.
+//! Viewers' comments wait on the Worker until marker collects them (`server::collect_comments`).
+use serde_json::Value;
 use std::io::Write;
 use std::process::{Command, Stdio};
 
@@ -39,20 +41,32 @@ pub fn host() -> Result<Host, String> {
 
 impl Host {
     pub fn put(&self, token: &str, html: &str) -> Result<(), String> {
-        self.send("PUT", token, Some(html))
+        self.send("PUT", token, Some(html)).map(drop)
     }
 
     pub fn delete(&self, token: &str) -> Result<(), String> {
-        self.send("DELETE", token, None)
+        self.send("DELETE", token, None).map(drop)
+    }
+
+    /// The comments viewers left that marker hasn't deleted yet, oldest first.
+    pub fn comments(&self, token: &str) -> Result<Vec<Value>, String> {
+        let body = self.send("GET", &format!("{token}/comments"), None)?;
+        serde_json::from_str(&body).map_err(|_| "The share Worker sent unreadable comments".into())
+    }
+
+    pub fn delete_comments(&self, token: &str, ids: &[String]) -> Result<(), String> {
+        let ids = serde_json::json!(ids).to_string();
+        self.send("DELETE", &format!("{token}/comments"), Some(&ids))
+            .map(drop)
     }
 
     // ponytail: shells out to curl like the updater does; move to an HTTP crate if curl ever isn't there.
-    fn send(&self, method: &str, token: &str, body: Option<&str>) -> Result<(), String> {
-        let url = format!("{}/s/{token}", self.base);
+    fn send(&self, method: &str, path: &str, body: Option<&str>) -> Result<String, String> {
+        let url = format!("{}/s/{path}", self.base);
         // Config on stdin keeps the secret out of the process list; the body goes through a temp file.
         let tmp = body
             .map(|b| {
-                let p = std::env::temp_dir().join(format!("marker-share-{token}.html"));
+                let p = std::env::temp_dir().join(format!("marker-share-{}", uuid::Uuid::new_v4()));
                 std::fs::write(&p, b).map(|_| p)
             })
             .transpose()
@@ -65,17 +79,7 @@ impl Host {
             config.push_str(&format!("data-binary = \"@{}\"\n", p.display()));
         }
         let out = Command::new("curl")
-            .args([
-                "-sS",
-                "--max-time",
-                "60",
-                "-o",
-                "/dev/null",
-                "-w",
-                "%{http_code}",
-                "-K",
-                "-",
-            ])
+            .args(["-sS", "--max-time", "60", "-w", "\n%{http_code}", "-K", "-"])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -88,8 +92,10 @@ impl Host {
             let _ = std::fs::remove_file(p);
         }
         let out = out.map_err(|e| format!("Could not run curl: {e}"))?;
-        match String::from_utf8_lossy(&out.stdout).trim() {
-            "204" | "200" => Ok(()),
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let (body, code) = stdout.rsplit_once('\n').unwrap_or_default();
+        match code {
+            "204" | "200" => Ok(body.to_string()),
             "401" => Err("The share Worker refused the upload secret in share-host.txt".into()),
             // curl's own reason, without its `curl: (7) ` prefix.
             "000" => Err(format!(

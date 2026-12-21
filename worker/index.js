@@ -1,6 +1,9 @@
-// GET /s/<token>: the uploaded page. PUT and DELETE need `Authorization: Bearer <UPLOAD_SECRET>`.
-const TOKEN = /^\/s\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/;
+// GET /s/<token>: the uploaded page. GET and POST /s/<token>/comments: the comments viewers left since the
+// designer last published, and leaving one. Everything else needs `Authorization: Bearer <UPLOAD_SECRET>`.
+const SHARE = /^\/s\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(\/comments)?$/;
 const FONT = /^\/share-font\/([\w-]+\.ttf)$/;
+// Comments waiting per link. Also the most a stranger with the link can write before the designer publishes again.
+const MAX_WAITING = 100;
 
 export default {
   async fetch(req, env) {
@@ -12,9 +15,11 @@ export default {
       headers.set('Cache-Control', 'public, max-age=31536000, immutable');
       return new Response(r.body, { status: r.status, headers });
     }
-    const token = url.pathname.match(TOKEN)?.[1];
+    const [, token, comments] = url.pathname.match(SHARE) || [];
     if (!token) return new Response('Not found', { status: 404 });
-    if (req.method === 'GET' || req.method === 'HEAD') {
+    if (comments && req.method === 'GET') return json(await waiting(env, token));
+    if (comments && req.method === 'POST') return addComment(req, env, token);
+    if (!comments && (req.method === 'GET' || req.method === 'HEAD')) {
       const html = await env.SHARES.get(token);
       if (html === null) return new Response('This share link was stopped or never existed.', { status: 404 });
       return new Response(req.method === 'HEAD' ? null : html, {
@@ -22,17 +27,58 @@ export default {
       });
     }
     if (!(await authorized(req, env))) return new Response('Unauthorized', { status: 401 });
-    if (req.method === 'PUT') {
+    if (!comments && req.method === 'PUT') {
       await env.SHARES.put(token, await req.text());
       return new Response(null, { status: 204 });
     }
     if (req.method === 'DELETE') {
-      await env.SHARES.delete(token);
+      // The page goes first, so nobody can comment on a link that is being stopped.
+      if (!comments) await env.SHARES.delete(token);
+      const keys = comments ? (await req.json()).map(id => key(token, id)) : await waitingKeys(env, token);
+      await Promise.all(keys.map(k => env.SHARES.delete(k)));
       return new Response(null, { status: 204 });
     }
     return new Response('Method not allowed', { status: 405 });
   },
 };
+
+// One KV entry per comment, so two people commenting at once can't overwrite each other.
+const key = (token, id) => `c:${token}:${id}`;
+const waitingKeys = async (env, token) => (await env.SHARES.list({ prefix: key(token, '') })).keys.map(k => k.name);
+
+async function waiting(env, token) {
+  const keys = await waitingKeys(env, token), out = [];
+  // A bulk read takes at most 100 keys.
+  for (let i = 0; i < keys.length; i += 100) out.push(...(await env.SHARES.get(keys.slice(i, i + 100), 'json')).values());
+  return out.filter(Boolean).sort((a, b) => a.at - b.at);
+}
+
+async function addComment(req, env, token) {
+  // A JSON body makes browsers ask first (CORS), so another site can't post through a visitor.
+  if (!req.headers.get('Content-Type')?.startsWith('application/json')) return json({ error: 'Send JSON.' }, 415);
+  if (!(await env.COMMENT_RATE.limit({ key: token })).success) return json({ error: 'Too many comments at once. Try again in a minute.' }, 429);
+  const page = await env.SHARES.get(token, 'stream');
+  if (!page) return json({ error: 'This share link was stopped.' }, 404);
+  await page.cancel();
+  const c = check(await req.json().catch(() => null));
+  if (!c) return json({ error: "That comment couldn't be saved." }, 400);
+  if ((await waitingKeys(env, token)).length >= MAX_WAITING) return json({ error: "This design has too many new comments. The designer needs to read them first." }, 429);
+  await env.SHARES.put(key(token, c.id), JSON.stringify(c));
+  return json(c, 201);
+}
+
+// Only these fields are kept. marker checks them again before they reach the file.
+function check(m) {
+  const text = str(m?.text).trim(), author = str(m?.author).trim(), page = str(m?.page), node = str(m?.node);
+  // The app shows the designer's own comments as "You".
+  if (!text || text.length > 2000 || !author || author.length > 60 || author.toLowerCase() === 'you') return null;
+  if (!page || page.length > 64 || node.length > 64 || !Number.isFinite(m.x) || !Number.isFinite(m.y)) return null;
+  const id = 'c' + crypto.randomUUID().replaceAll('-', '');
+  return { id, page, node: node || undefined, x: m.x, y: m.y, text, author, at: Math.floor(Date.now() / 1000) };
+}
+const str = v => (typeof v === 'string' ? v : '');
+
+const json = (v, status = 200) => Response.json(v, { status, headers: { 'Cache-Control': 'no-store' } });
 
 async function authorized(req, env) {
   if (!env.UPLOAD_SECRET) return false;

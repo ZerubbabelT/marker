@@ -174,6 +174,8 @@ pub struct Workspace {
     dash_list: bool,
     /// The comment composer or thread open on the canvas.
     comment: Option<comments::Popover>,
+    /// The file and whether the Comment tool was on when its public link was last checked for comments.
+    comments_checked: (String, bool),
     wake: server::Wake,
     painter: Rc<paint::Images>,
     canvas: CanvasState,
@@ -244,6 +246,7 @@ impl Workspace {
             files: server::list_files(),
             dash_list: false,
             comment: None,
+            comments_checked: Default::default(),
             wake,
             painter: Rc::default(),
             canvas: CanvasState::default(),
@@ -1173,6 +1176,16 @@ impl Render for Workspace {
             let mut active = server::ACTIVE.lock().unwrap();
             if *active != tab.file {
                 *active = tab.file.clone();
+            }
+            drop(active);
+            // Opening or switching to a file, or picking the Comment tool, looks for viewers' comments.
+            let now = (tab.file.clone(), tab.tool == Tool::Comment);
+            if self.comments_checked != now {
+                let opened = self.comments_checked.0 != now.0;
+                self.comments_checked = now.clone();
+                if opened || now.1 {
+                    props::collect_comments(self.server.clone(), now.0, now.1, window, cx);
+                }
             }
         }
         let body = if self.active.is_none() {
