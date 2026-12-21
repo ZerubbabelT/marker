@@ -199,8 +199,9 @@ impl Workspace {
             }
             Some(Popover::Open(id)) => {
                 let id = id.clone();
-                let c = self.tab()?.doc["comments"][&id].clone();
-                let at = Pos2::new(c["x"].as_f64()? as f32, c["y"].as_f64()? as f32);
+                let tab = self.tab()?;
+                let c = tab.doc["comments"][&id].clone();
+                let at = open_on_page(tab).into_iter().find(|o| o.0 == id)?.1;
                 let when = c["at"].as_u64().map_or(String::new(), ago);
                 let who = author(&c);
                 let (a, b) = (id.clone(), id.clone());
