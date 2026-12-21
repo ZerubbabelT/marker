@@ -592,7 +592,8 @@ fn page_and_mcp(ws: &mut Workspace, window: &mut Window, cx: &mut Cx) -> impl In
         );
     }
     let entity = cx.entity();
-    let (pub_file, reset_file) = (file.clone(), file.clone());
+    let (pub_file, share_file) = (file.clone(), file.clone());
+    let pub_srv = ws.server.clone();
     v_flex()
         .child(
             section("Page", None, cx).child(
@@ -622,27 +623,42 @@ fn page_and_mcp(ws: &mut Workspace, window: &mut Window, cx: &mut Cx) -> impl In
                     )
                     .child({
                         let file = pub_file.clone();
+                        let (label, tip, done) = if server::hosted(&file) {
+                            (
+                                "Update public link",
+                                "Upload the design as it is now; the link stays the same",
+                                "Public link updated and copied",
+                            )
+                        } else {
+                            (
+                                "Share publicly",
+                                "A link that works anywhere, even with marker closed. It changes only when you update it",
+                                "Public link copied. Click Update public link to publish later edits",
+                            )
+                        };
                         Button::new("share-public")
                             .xsmall()
                             .w_full()
-                            .label("Share publicly")
-                            .tooltip("A link that works outside your network, while marker is open")
-                            .on_click(move |_, window, cx| share_publicly(file.clone(), window, cx))
+                            .label(label)
+                            .tooltip(tip)
+                            .on_click(move |_, window, cx| {
+                                let (srv, file) = (pub_srv.clone(), file.clone());
+                                window.push_notification("Uploading…", cx);
+                                off_ui(window, cx, move || {
+                                    server::public_share_url(&srv, &file).map(|url| (Some(url), done))
+                                })
+                            })
                     })
                     .child({
-                        let file = reset_file.clone();
-                        Button::new("share-reset")
+                        let file = share_file.clone();
+                        Button::new("share-stop")
                             .xsmall()
                             .w_full()
-                            .label("Reset share link")
-                            .tooltip("Old links stop working; the next share makes a new one")
+                            .label("Stop sharing")
+                            .tooltip("Public and local links stop working; sharing again makes a new link")
                             .on_click(move |_, window, cx| {
-                                let msg = if server::reset_share(&file) {
-                                    "Old share links no longer work"
-                                } else {
-                                    "This file has no share link yet"
-                                };
-                                window.push_notification(msg, cx);
+                                let file = file.clone();
+                                off_ui(window, cx, move || server::stop_sharing(&file).map(|m| (None, m)))
                             })
                     }),
             ),
@@ -658,26 +674,22 @@ fn page_and_mcp(ws: &mut Workspace, window: &mut Window, cx: &mut Cx) -> impl In
         )
 }
 
-/// Start (or reuse) the public tunnel off the UI thread, then copy the link and say how long it will last.
-fn share_publicly(file: String, window: &mut Window, cx: &mut gpui_kit::App) {
-    window.push_notification("Starting a public link…", cx);
-    let task = cx
-        .background_executor()
-        .spawn(async move { server::public_share_url(&file) });
+/// Run a network call off the UI thread, then copy the link it returns (if any) and show its message or error.
+fn off_ui(
+    window: &mut Window,
+    cx: &mut gpui_kit::App,
+    work: impl FnOnce() -> Result<(Option<String>, &'static str), String> + Send + 'static,
+) {
+    let task = cx.background_executor().spawn(async move { work() });
     window
         .spawn(cx, async move |cx| {
             let result = task.await;
             let _ = cx.update(|window, cx| match result {
-                Ok((url, stable)) => {
-                    cx.write_to_clipboard(ClipboardItem::new_string(url));
-                    window.push_notification(
-                        if stable {
-                            "Public link copied. It stays the same and works while marker is open"
-                        } else {
-                            "Temporary public link copied. It changes when marker restarts; install Tailscale for a fixed one"
-                        },
-                        cx,
-                    );
+                Ok((url, msg)) => {
+                    if let Some(url) = url {
+                        cx.write_to_clipboard(ClipboardItem::new_string(url));
+                    }
+                    window.push_notification(msg, cx);
                 }
                 Err(e) => window.push_notification(e, cx),
             });

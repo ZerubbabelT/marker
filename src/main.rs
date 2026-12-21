@@ -5,13 +5,13 @@ mod doc;
 mod draw;
 mod editor;
 mod geom;
+mod host;
 mod html;
 mod mcp;
 mod render;
 mod server;
 mod tailwind;
 mod text;
-mod tunnel;
 
 fn main() {
     app::cursor::install();
