@@ -608,46 +608,67 @@ fn page_and_mcp(ws: &mut Workspace, window: &mut Window, cx: &mut Cx) -> impl In
                 v_flex()
                     .gap_1()
                     .child(
-                        Button::new("share-readonly")
-                            .xsmall()
-                            .w_full()
-                            .label("Share read-only")
-                            .on_click(move |_, window, cx| {
-                                if let Some(url) = server::share_url(&file) {
-                                    cx.write_to_clipboard(ClipboardItem::new_string(url));
-                                    window.push_notification("Share link copied", cx);
-                                } else {
-                                    window.push_notification("Could not create share link", cx);
-                                }
-                            }),
+                        v_flex()
+                            .gap(px(4.))
+                            .child(
+                                Button::new("share-readonly")
+                                    .xsmall()
+                                    .w_full()
+                                    .label("Share on local network")
+                                    .on_click(move |_, window, cx| {
+                                        if let Some(url) = server::share_url(&file) {
+                                            cx.write_to_clipboard(ClipboardItem::new_string(url));
+                                            window.push_notification("Local link copied", cx);
+                                        } else {
+                                            window.push_notification("Could not create local link", cx);
+                                        }
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.))
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child("Devices on your network can view and comment while marker is open."),
+                            ),
                     )
                     .child({
                         let file = pub_file.clone();
                         let (label, tip, done) = if server::hosted(&file) {
                             (
                                 "Update public link",
-                                "Upload the design as it is now; the link stays the same",
+                                "Publish the current design at the same link",
                                 "Public link updated and copied",
                             )
                         } else {
                             (
                                 "Share publicly",
-                                "A link that works anywhere, even with marker closed. It changes only when you update it",
-                                "Public link copied. Click Update public link to publish later edits",
+                                "Create a public link to this design",
+                                "Public link copied. Later edits stay private until you update the link",
                             )
                         };
-                        Button::new("share-public")
-                            .xsmall()
-                            .w_full()
-                            .label(label)
-                            .tooltip(tip)
-                            .on_click(move |_, window, cx| {
-                                let (srv, file) = (pub_srv.clone(), file.clone());
-                                window.push_notification("Uploading…", cx);
-                                off_ui(window, cx, move || {
-                                    server::public_share_url(&srv, &file).map(|url| (Some(url), done))
-                                })
-                            })
+                        v_flex()
+                            .gap(px(4.))
+                            .child(
+                                Button::new("share-public")
+                                    .xsmall()
+                                    .w_full()
+                                    .label(label)
+                                    .tooltip(tip)
+                                    .on_click(move |_, window, cx| {
+                                        let (srv, file) = (pub_srv.clone(), file.clone());
+                                        window.push_notification("Uploading…", cx);
+                                        off_ui(window, cx, move || {
+                                            server::public_share_url(&srv, &file)
+                                                .map(|url| (Some(url), done))
+                                        })
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.))
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child("Anyone with the link can view the saved version online, even when marker is closed. Click Update public link to publish edits."),
+                            )
                     })
                     .child({
                         let file = share_file.clone();
