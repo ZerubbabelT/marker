@@ -145,6 +145,8 @@ $('#pages-toggle').onclick = () => { const b = $('#pages-toggle'), o = b.getAttr
 const sidebar = on => { app.classList.toggle('no-left', !on); save(); };
 $('#collapse').onclick = () => sidebar(false); $('#expand').onclick = () => sidebar(true);
 $('#t-select').onclick = () => setTool('select'); $('#t-hand').onclick = () => setTool('hand'); $('#t-comment').onclick = () => setTool('comment');
+// A hosted snapshot has no socket to send comments through.
+if (!D.live) for (const e of [$('#t-comment'), $('.tools .tsep')]) e.style.display = 'none';
 const menu = $('#zoom-menu');
 $('#zoom').onclick = e => { e.stopPropagation(); menu.hidden = !menu.hidden; };
 menu.onclick = e => { const z = e.target.closest('[data-z]')?.dataset.z; menu.hidden = true; if (z === 'in') zoomTo(s * 1.25, ...mid()); else if (z === 'out') zoomTo(s / 1.25, ...mid()); else if (z === 'fit') fit(); else if (z) zoomTo(+z, ...mid()); };
@@ -167,7 +169,7 @@ stage.addEventListener('wheel', e => { e.preventDefault(); const b = stage.getBo
 addEventListener('keydown', e => {
   if (e.target.closest?.('input,textarea')) { if (e.key === 'Escape') closePop(); return; }
   if (e.key === 'Escape' && pop) return closePop();
-  if (e.key === 'c' || e.key === 'C') setTool('comment');
+  if ((e.key === 'c' || e.key === 'C') && D.live) setTool('comment');
   else if (e.code === 'Space') { space = true; stage.classList.add('hand'); if (e.target === body) e.preventDefault(); }
   else if (e.key === 'v' || e.key === 'V') setTool('select'); else if (e.key === 'h' || e.key === 'H') setTool('hand');
   else if (e.key === 'Escape') { menu.hidden = true; select(sel && byId[sel].parent || null); }

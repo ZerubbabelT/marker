@@ -3960,7 +3960,6 @@ dependencies = [
  "gpui-pre-linux",
  "gpui-pre-platform",
  "image",
- "libc",
  "resvg 0.46.0",
  "semver",
  "serde_json",
