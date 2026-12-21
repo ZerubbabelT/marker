@@ -2,7 +2,7 @@
 
 The Cloudflare Worker that hosts marker's public share links. Create public link uploads the share page to `PUT /s/<token>`, and anyone with the link reads it at `GET /s/<token>`, even while your laptop is off. The page changes only when you click Publish edits, which uploads it again to the same address. Stop sharing sends `DELETE`.
 
-Viewers leave comments with `POST /s/<token>/comments`. They wait here, visible to other viewers, and marker adds them to the file when you open it, pick the Comment tool, publish or stop sharing. Publishing bakes them into the page and removes them from here.
+Viewers leave comments with `POST /s/<token>/comments`. They wait here, visible to other viewers, and marker adds them to the file when you open it, pick the Comment tool, publish or stop sharing. Publishing bakes them into the page and removes them from here. Stopping a link leaves them here until marker has them all.
 
 Everything is stored in the KV namespace whose id is pinned in `wrangler.toml`. To try it locally: `npx wrangler dev --var UPLOAD_SECRET:test`.
 

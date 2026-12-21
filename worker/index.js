@@ -17,7 +17,11 @@ export default {
     }
     const [, token, comments] = url.pathname.match(SHARE) || [];
     if (!token) return new Response('Not found', { status: 404 });
-    if (comments && req.method === 'GET') return json(await waiting(env, token));
+    if (comments && req.method === 'GET') {
+      // A stopped link shows its comments to nobody but marker, which still has to collect them.
+      const allowed = (await authorized(req, env)) || (await isShared(env, token));
+      return allowed ? json(await waiting(env, token)) : json({ error: 'This share link was stopped.' }, 404);
+    }
     if (comments && req.method === 'POST') return addComment(req, env, token);
     if (!comments && (req.method === 'GET' || req.method === 'HEAD')) {
       const html = await env.SHARES.get(token);
@@ -32,9 +36,8 @@ export default {
       return new Response(null, { status: 204 });
     }
     if (req.method === 'DELETE') {
-      // The page goes first, so nobody can comment on a link that is being stopped.
-      if (!comments) await env.SHARES.delete(token);
-      const keys = comments ? (await req.json()).map(id => key(token, id)) : await waitingKeys(env, token);
+      // Stopping a link leaves its comments: marker may not have seen the newest ones yet, and deletes them by id.
+      const keys = comments ? (await req.json()).map(id => key(token, id)) : [token];
       await Promise.all(keys.map(k => env.SHARES.delete(k)));
       return new Response(null, { status: 204 });
     }
@@ -45,6 +48,12 @@ export default {
 // One KV entry per comment, so two people commenting at once can't overwrite each other.
 const key = (token, id) => `c:${token}:${id}`;
 const waitingKeys = async (env, token) => (await env.SHARES.list({ prefix: key(token, '') })).keys.map(k => k.name);
+
+async function isShared(env, token) {
+  const page = await env.SHARES.get(token, 'stream');
+  await page?.cancel();
+  return !!page;
+}
 
 async function waiting(env, token) {
   const keys = await waitingKeys(env, token), out = [];
@@ -57,9 +66,7 @@ async function addComment(req, env, token) {
   // A JSON body makes browsers ask first (CORS), so another site can't post through a visitor.
   if (!req.headers.get('Content-Type')?.startsWith('application/json')) return json({ error: 'Send JSON.' }, 415);
   if (!(await env.COMMENT_RATE.limit({ key: token })).success) return json({ error: 'Too many comments at once. Try again in a minute.' }, 429);
-  const page = await env.SHARES.get(token, 'stream');
-  if (!page) return json({ error: 'This share link was stopped.' }, 404);
-  await page.cancel();
+  if (!(await isShared(env, token))) return json({ error: 'This share link was stopped.' }, 404);
   const c = check(await req.json().catch(() => null));
   if (!c) return json({ error: "That comment couldn't be saved." }, 400);
   if ((await waitingKeys(env, token)).length >= MAX_WAITING) return json({ error: "This design has too many new comments. The designer needs to read them first." }, 429);

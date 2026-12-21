@@ -430,6 +430,16 @@ fn hosted_flag(file_id: &str) -> PathBuf {
     data_dir().join("shares").join(format!("{file_id}.hosted"))
 }
 
+/// Tokens of the file's stopped links that may still have comments to collect, one per line.
+fn stopped_links(file_id: &str) -> PathBuf {
+    data_dir().join("shares").join(format!("{file_id}.stopped"))
+}
+
+/// Viewers may have left comments that aren't in the file yet.
+pub fn may_have_comments(file_id: &str) -> bool {
+    hosted(file_id) || valid_id(file_id) && stopped_links(file_id).exists()
+}
+
 /// Has a public copy on the share Worker; sharing again updates it.
 pub fn hosted(file_id: &str) -> bool {
     valid_id(file_id) && hosted_flag(file_id).exists()
@@ -449,7 +459,11 @@ pub fn stop_sharing(app: &App, file_id: &str) -> Result<&'static str, String> {
     let token = share_token(file_id).ok_or("Could not read the share link")?;
     collect(app, &host, file_id, &token)?;
     host.delete(&token)?;
-    for ext in ["hosted", "seen", "txt"] {
+    // The Worker can take a minute to list a new comment, so `collect_comments` asks again later.
+    let path = stopped_links(file_id);
+    let older = std::fs::read_to_string(&path).unwrap_or_default();
+    std::fs::write(path, format!("{older}{token}\n")).map_err(|e| e.to_string())?;
+    for ext in ["hosted", "txt"] {
         let _ = std::fs::remove_file(data_dir().join("shares").join(format!("{file_id}.{ext}")));
     }
     Ok("Stopped sharing. The old link no longer works")
@@ -482,14 +496,35 @@ pub fn public_link(file_id: &str) -> Option<String> {
     Some(format!("{}/s/{}", host.base, share_token(file_id)?))
 }
 
-/// Adds the comments viewers left on the file's public link; how many were new. Blocks on the network.
+/// Adds the comments viewers left on the file's public link, and on ones stopped since; how many were new.
+/// Blocks on the network.
 pub fn collect_comments(app: &App, file_id: &str) -> Result<usize, String> {
     let _one = HOSTING.lock().unwrap();
-    if !hosted(file_id) {
+    if !may_have_comments(file_id) {
         return Ok(0);
     }
-    let token = share_token(file_id).ok_or("Could not read the share link")?;
-    collect(app, &crate::host::host()?, file_id, &token).map(|(new, _)| new)
+    let host = crate::host::host()?;
+    let mut new = 0;
+    if hosted(file_id) {
+        let token = share_token(file_id).ok_or("Could not read the share link")?;
+        new += collect(app, &host, file_id, &token)?.0;
+    }
+    let path = stopped_links(file_id);
+    // By then the Worker has stopped taking comments on them and lists every one it took.
+    let settled = std::fs::metadata(&path)
+        .and_then(|m| m.modified())
+        .is_ok_and(|t| t.elapsed().is_ok_and(|a| a.as_secs() > 300));
+    for token in std::fs::read_to_string(&path).unwrap_or_default().lines() {
+        let (n, done) = collect(app, &host, file_id, token)?;
+        new += n;
+        if settled && !done.is_empty() {
+            host.delete_comments(token, &done)?;
+        }
+    }
+    if settled {
+        let _ = std::fs::remove_file(path);
+    }
+    Ok(new)
 }
 
 /// (how many were new, ids on the Worker that are safe to delete). They stay on the Worker until the next

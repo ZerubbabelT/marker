@@ -712,7 +712,7 @@ fn open_share(ws: &Entity<Workspace>, window: &mut Window, cx: &mut App) {
                 )
                 .child(
                     row()
-                        .child(note("Take the page offline. The link stops working."))
+                        .child(note("Take the page offline. Comments stay in your file."))
                         .child(
                             Button::new("share-stop")
                                 .small()
@@ -720,6 +720,19 @@ fn open_share(ws: &Entity<Workspace>, window: &mut Window, cx: &mut App) {
                                 .on_click(move |_, window, cx| {
                                     let (srv, file) = (srv.clone(), file.clone());
                                     window.close_dialog(cx);
+                                    // A comment left just before this can take a minute to arrive.
+                                    let (late_srv, late_file) = (srv.clone(), file.clone());
+                                    window
+                                        .spawn(cx, async move |cx| {
+                                            let wait = std::time::Duration::from_secs(90);
+                                            cx.background_executor().timer(wait).await;
+                                            let _ = cx.update(|window, cx| {
+                                                collect_comments(
+                                                    late_srv, late_file, false, window, cx,
+                                                )
+                                            });
+                                        })
+                                        .detach();
                                     off_ui(window, cx, move || {
                                         server::stop_sharing(&srv, &file).map(|m| (None, m))
                                     });
@@ -741,7 +754,7 @@ pub fn collect_comments(
     window: &mut Window,
     cx: &mut App,
 ) {
-    if !server::hosted(&file) {
+    if !server::may_have_comments(&file) {
         return;
     }
     let task = cx
