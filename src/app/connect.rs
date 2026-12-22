@@ -130,7 +130,10 @@ fn step(n: usize, title: &str, done: bool, cx: &App) -> impl IntoElement {
         .child(div().text_sm().child(title.to_string()))
 }
 
-fn copy(text: String, what: &'static str) -> impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut App) {
+pub fn copy(
+    text: String,
+    what: &'static str,
+) -> impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut App) + use<> {
     move |_, window, cx| {
         cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
         window.push_notification(format!("{what} copied"), cx);

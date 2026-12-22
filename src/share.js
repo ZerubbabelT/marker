@@ -1,5 +1,5 @@
 // Read-only share viewer. Mirrors the editor's sidebar, canvas chrome and properties panel.
-// Its one write is leaving a comment (COMMENT_ADD), which the server checks and stamps with the viewer's name.
+// Its one write is leaving a comment, which the share Worker (worker/index.js) checks and keeps until marker collects it.
 const D = JSON.parse(document.getElementById('data').textContent), PAGES = D.pages;
 const $ = q => document.querySelector(q), stage = $('#stage'), app = $('#app'), body = document.body;
 const esc = v => String(v).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
@@ -8,8 +8,7 @@ const ic = (name, cls = '') => `<span class="ic ${cls}">${D.icons[name] || ''}</
 document.querySelectorAll('.ic[data-i]').forEach(e => e.innerHTML = D.icons[e.dataset.i] || '');
 
 let pi = 0, s = 1, tx = 0, ty = 0, sel = null, hov = null, tool = 'select', space = false;
-const { COMMENT_ADD, COMMENT_RESULT, FILE_EDIT, FILE_EDIT_BATCH } = D.msg;
-let stale = false, nodes = [], byId = {}, kids = {}, labels = [], open = new Set(), comments = D.comments, pop = null, sock = null;
+let nodes = [], byId = {}, kids = {}, labels = [], open = new Set(), comments = D.comments, pop = null;
 
 // ---- view ----
 const key = 'share-view' + location.pathname;
@@ -150,18 +149,22 @@ $('#zoom').onclick = e => { e.stopPropagation(); menu.hidden = !menu.hidden; };
 menu.onclick = e => { const z = e.target.closest('[data-z]')?.dataset.z; menu.hidden = true; if (z === 'in') zoomTo(s * 1.25, ...mid()); else if (z === 'out') zoomTo(s / 1.25, ...mid()); else if (z === 'fit') fit(); else if (z) zoomTo(+z, ...mid()); };
 addEventListener('click', e => { if (!e.target.closest('#zoom-menu')) menu.hidden = true; });
 let drag = null;
-stage.addEventListener('pointerdown', e => { if (e.target.closest('.flabel,.pin,.pop')) return; drag = { x: e.clientX, y: e.clientY, moved: false, pan: tool === 'hand' || space || e.button === 1 || e.pointerType === 'touch' }; if (drag.pan) { stage.classList.add('panning'); stage.setPointerCapture(e.pointerId); } });
+stage.addEventListener('pointerdown', e => { if (e.target.closest('.flabel,.pin,.pop')) return; drag = { x: e.clientX, y: e.clientY, x0: e.clientX, y0: e.clientY, moved: false, pan: tool === 'hand' || space || e.button === 1 || e.pointerType === 'touch' }; if (drag.pan) { stage.classList.add('panning'); stage.setPointerCapture(e.pointerId); } });
 stage.addEventListener('pointermove', e => {
-  if (drag) { const dx = e.clientX - drag.x, dy = e.clientY - drag.y; if (Math.abs(dx) + Math.abs(dy) > 3) drag.moved = true; if (drag.pan) { tx += dx; ty += dy; drag.x = e.clientX; drag.y = e.clientY; apply(); } return; }
+  if (drag) { const dx = e.clientX - drag.x, dy = e.clientY - drag.y; if (Math.abs(e.clientX - drag.x0) + Math.abs(e.clientY - drag.y0) > (e.pointerType === 'touch' ? 10 : 3)) drag.moved = true; if (drag.pan) { tx += dx; ty += dy; drag.x = e.clientX; drag.y = e.clientY; apply(); } return; }
   if (tool === 'select') { const h = hit(e.clientX, e.clientY); if (h !== hov) { hov = h; overlay(); } }
 });
 stage.addEventListener('pointerup', e => {
-  if (drag && !drag.moved && e.button !== 1 && !space && !drag.pan) {
+  // A tap counts as a click, though a finger's drag pans.
+  if (drag && !drag.moved && e.button !== 1 && !space) {
     if (tool === 'select') select(hit(e.clientX, e.clientY));
     else if (tool === 'comment') { const b = stage.getBoundingClientRect(); newComment((e.clientX - b.left - tx) / s, (e.clientY - b.top - ty) / s, hit(e.clientX, e.clientY)); }
   }
   drag = null; stage.classList.remove('panning');
 });
+// After a tap the browser also sends mouse events. On a phone they land on the comment box that just opened under
+// the finger and take its focus, so skip them.
+stage.addEventListener('touchend', e => { if (tool === 'comment' && !e.target.closest('.flabel,.pin,.pop')) e.preventDefault(); });
 stage.addEventListener('pointerleave', () => { if (hov) { hov = null; overlay(); } });
 stage.addEventListener('wheel', e => { e.preventDefault(); const b = stage.getBoundingClientRect(); if (e.ctrlKey || e.metaKey) zoomTo(s * Math.exp(-e.deltaY * .01), e.clientX - b.left, e.clientY - b.top); else { tx -= e.shiftKey && !e.deltaX ? e.deltaY : e.deltaX; ty -= e.shiftKey && !e.deltaX ? 0 : e.deltaY; apply(); } }, { passive: false });
 addEventListener('keydown', e => {
@@ -195,13 +198,13 @@ function placePop() {
   const b = stage.getBoundingClientRect(), w = Math.min(340, b.width - 24);
   el.hidden = false; el.style.left = Math.max(12, Math.min(x * s + tx + 32, b.width - w - 12)) + 'px'; el.style.top = Math.max(12, Math.min(y * s + ty - 35, b.height - el.offsetHeight - 12)) + 'px';
 }
-function closePop() { if (stale) return location.reload(); pop = null; $('#pop').hidden = true; pins(); if (tool === 'comment') props(); }
+function closePop() { pop = null; $('#pop').hidden = true; pins(); if (tool === 'comment') props(); }
 function newComment(x, y, node) {
   pop = { kind: 'new', x, y, node }; const name = getName();
-  $('#pop-body').innerHTML = (name ? '' : '<input id="c-name" placeholder="Your name" maxlength="60" autocomplete="name">')
+  $('#pop-body').innerHTML = (name ? '' : '<input id="c-name" placeholder="Your name (optional)" maxlength="60" autocomplete="name">')
     + '<textarea id="c-text" rows="3" maxlength="2000" placeholder="Leave a comment"></textarea>'
-    + `<div class="pop-actions"><span>${name ? `as ${esc(name)} · <button class="link" id="c-rename">change</button>` : 'The designer sees your name'}</span><button class="btn" id="c-send">Send</button></div><div class="err" id="c-err" hidden></div>`;
-  placePop(); pins(); ($('#c-name') || $('#c-text')).focus();
+    + `<div class="pop-actions"><span>${name ? `as ${esc(name)} · <button class="link" id="c-rename">change</button>` : ''}</span><button class="btn" id="c-send">Send</button></div><div class="err" id="c-err" hidden></div>`;
+  placePop(); pins(); $('#c-text').focus();
   $('#c-rename')?.addEventListener('click', () => { setName(''); newComment(x, y, node); });
   $('#c-send').onclick = send;
   $('#c-text').onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } };
@@ -209,18 +212,21 @@ function newComment(x, y, node) {
 function send() {
   const name = ($('#c-name')?.value ?? getName()).trim(), text = $('#c-text').value.trim(), err = $('#c-err');
   const fail = m => { err.textContent = m; err.hidden = false; placePop(); };
-  if (!name) return fail('Add your name so the designer knows who it is from.');
   if (!text) return fail('Write a comment first.');
-  if (sock?.readyState !== 1) return fail("Not connected to the designer's app. Try again in a moment.");
   setName(name);
-  $('#c-send').disabled = true;
-  sock.send(JSON.stringify({ $t: COMMENT_ADD, page: PAGES[pi].id, x: pop.node && byId[pop.node] ? pop.x - byId[pop.node].x : pop.x, y: pop.node && byId[pop.node] ? pop.y - byId[pop.node].y : pop.y, node: pop.node || undefined, text, author: name }));
+  const on = byId[pop.node], btn = $('#c-send'), mine = pop;
+  btn.disabled = true;
+  const c = { page: PAGES[pi].id, x: pop.x - (on?.x ?? 0), y: pop.y - (on?.y ?? 0), node: on?.id, text, author: name };
+  fetch(COMMENTS, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(c) })
+    .then(async r => { const m = await r.json(); if (!r.ok) throw m; add([m]); if (pop === mine) closePop(); })
+    // The composer stays open with the text, so nothing typed is lost.
+    .catch(m => { if (pop !== mine) return; btn.disabled = false; fail(m.error || "Couldn't send. Check your connection and try again."); });
 }
-// The server's answer to a comment: close the popover, or say why it wasn't saved.
-function sent(m) {
-  if (pop?.kind !== 'new') return;
-  if (!m.error) return closePop();
-  $('#c-send').disabled = false; const err = $('#c-err'); err.textContent = m.error; err.hidden = false; placePop();
+const COMMENTS = location.pathname + '/comments';
+function add(list) {
+  comments.push(...list.filter(c => !comments.some(d => d.id === c.id)));
+  comments.sort((a, b) => (a.at || 0) - (b.at || 0));
+  overlay(); if (tool === 'comment') props();
 }
 function openThread(id) {
   const c = comments.find(c => c.id === id); if (!c) return;
@@ -240,32 +246,8 @@ $('#props').addEventListener('click', e => {
   openThread(c.id);
 });
 $('#pop-close').onclick = closePop;
-// Live updates: comment edits patch the list in place; anything else reloads the page.
-function onComment(e) {
-  const [, , id, field] = e.path.split('/'), i = comments.findIndex(c => c.id === id);
-  if (!field) { if (e.type === 'remove') { if (i >= 0) comments.splice(i, 1); } else if (i >= 0) comments[i] = { ...e.value, id }; else comments.push({ ...e.value, id }); }
-  else if (i >= 0) { if (e.type === 'remove') delete comments[i][field]; else comments[i][field] = e.value; }
-}
-// Each reload re-renders the whole file on the server, for every viewer: wait until the editing pauses
-// instead of reloading on every edit of a drag or a typed value.
-let reloadTimer;
-function reloadSoon() { clearTimeout(reloadTimer); reloadTimer = setTimeout(() => pop?.kind === 'new' || location.reload(), 2000); }
-function connect(url) {
-  sock = new WebSocket('ws' + location.protocol.slice(4) + '//' + location.host + url);
-  sock.onmessage = e => {
-    const m = JSON.parse(e.data); if (m.$t === COMMENT_RESULT) return sent(m);
-    if (m.$t !== FILE_EDIT && m.$t !== FILE_EDIT_BATCH) return;
-    const edits = m.edits || [m.edit];
-    // The design changed: reload once editing pauses, but not over a comment that's being written.
-    if (!edits.every(x => /^\/comments\/[^/]+/.test(x?.path || ''))) { stale = true; return reloadSoon(); }
-    edits.forEach(onComment);
-    if (pop?.kind === 'open' && !comments.some(c => c.id === pop.id && c.resolved !== true)) pop = null;
-    overlay(); if (tool === 'comment') props();
-  };
-  // Reconnect while the link works; once it's reset, reload to show that.
-  sock.onclose = () => setTimeout(() => fetch(location.href, { method: 'HEAD' }).then(r => r.ok ? connect(url) : location.reload(), () => connect(url)), 2000);
-}
-
 let view = null; try { view = JSON.parse(sessionStorage.getItem(key)); } catch (e) {}
 if (view ? !view.left : innerWidth <= 800) app.classList.add('no-left');
 showPage(view && PAGES[view.pi] ? view.pi : 0, view && PAGES[view.pi] ? view : null);
+// Comments left since this version was published.
+fetch(COMMENTS).then(r => r.ok ? r.json() : []).then(add, () => {});

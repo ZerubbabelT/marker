@@ -1,4 +1,5 @@
 //! Right side: who's here, zoom and share, then the properties of the selection.
+use super::connect::copy;
 use super::{
     ACCENT, COMPONENT, Workspace, hsla,
     left::{icon, section},
@@ -24,7 +25,7 @@ use gpui_kit::component::{
     v_flex,
 };
 use gpui_kit::{
-    AnyElement, ClipboardItem, Context, Div, Entity, InteractiveElement, IntoElement,
+    AnyElement, App, ClipboardItem, Context, Div, Entity, InteractiveElement, IntoElement,
     ParentElement, SharedString, StatefulInteractiveElement, Styled, Window,
     assets::IconName as Lucide, div, prelude::FluentBuilder, px,
 };
@@ -492,6 +493,7 @@ pub fn right_panel(
     }
     let zoom = tab.cam.map_or(100.0, |c| c.zoom * 100.0);
     let focus = ws.canvas_focus.clone();
+    let share_entity = entity.clone();
     let header = h_flex()
         .h(px(48.))
         .px_3()
@@ -523,6 +525,30 @@ pub fn right_panel(
                         .item(PopupMenuItem::new("100%").on_click(to(100.0)))
                         .item(PopupMenuItem::new("200%").on_click(to(200.0)))
                         .action_context(focus.clone())
+                }),
+        )
+        .child(
+            h_flex()
+                .gap(px(2.))
+                .child(
+                    Button::new("share-file")
+                        .xsmall()
+                        .label("Share")
+                        .on_click(move |_, window, cx| open_share(&share_entity, window, cx)),
+                )
+                .when(server::hosted(&tab.file), |d| {
+                    let file = tab.file.clone();
+                    d.child(
+                        Button::new("share-copy")
+                            .xsmall()
+                            .icon(icon(Lucide::Link))
+                            .tooltip("Copy the public link")
+                            .on_click(move |e, window, cx| {
+                                if let Some(url) = server::public_link(&file) {
+                                    copy(url, "Public link")(e, window, cx);
+                                }
+                            }),
+                    )
                 }),
         );
     let body: AnyElement = if tab.tool == crate::editor::tab::Tool::Comment {
@@ -572,7 +598,6 @@ pub fn right_panel(
 /// With nothing selected: the page's canvas color, and connecting outside agents.
 fn page_and_mcp(ws: &mut Workspace, window: &mut Window, cx: &mut Cx) -> impl IntoElement + use<> {
     let tab = ws.tab().unwrap();
-    let file = tab.file.clone();
     let i = tab.doc["pages"]
         .as_array()
         .and_then(|ps| ps.iter().position(|p| p["id"] == tab.page.as_str()))
@@ -592,7 +617,6 @@ fn page_and_mcp(ws: &mut Workspace, window: &mut Window, cx: &mut Cx) -> impl In
         );
     }
     let entity = cx.entity();
-    let (pub_file, reset_file) = (file.clone(), file.clone());
     v_flex()
         .child(
             section("Page", None, cx).child(
@@ -600,51 +624,6 @@ fn page_and_mcp(ws: &mut Workspace, window: &mut Window, cx: &mut Cx) -> impl In
                     .gap_1p5()
                     .child(color_box(&picker, el, cx))
                     .child(ws.token_menu("canvas", cx)),
-            ),
-        )
-        .child(
-            section("Share", None, cx).child(
-                v_flex()
-                    .gap_1()
-                    .child(
-                        Button::new("share-readonly")
-                            .xsmall()
-                            .w_full()
-                            .label("Share read-only")
-                            .on_click(move |_, window, cx| {
-                                if let Some(url) = server::share_url(&file) {
-                                    cx.write_to_clipboard(ClipboardItem::new_string(url));
-                                    window.push_notification("Share link copied", cx);
-                                } else {
-                                    window.push_notification("Could not create share link", cx);
-                                }
-                            }),
-                    )
-                    .child({
-                        let file = pub_file.clone();
-                        Button::new("share-public")
-                            .xsmall()
-                            .w_full()
-                            .label("Share publicly")
-                            .tooltip("A link that works outside your network, while marker is open")
-                            .on_click(move |_, window, cx| share_publicly(file.clone(), window, cx))
-                    })
-                    .child({
-                        let file = reset_file.clone();
-                        Button::new("share-reset")
-                            .xsmall()
-                            .w_full()
-                            .label("Reset share link")
-                            .tooltip("Old links stop working; the next share makes a new one")
-                            .on_click(move |_, window, cx| {
-                                let msg = if server::reset_share(&file) {
-                                    "Old share links no longer work"
-                                } else {
-                                    "This file has no share link yet"
-                                };
-                                window.push_notification(msg, cx);
-                            })
-                    }),
             ),
         )
         .child(
@@ -658,26 +637,159 @@ fn page_and_mcp(ws: &mut Workspace, window: &mut Window, cx: &mut Cx) -> impl In
         )
 }
 
-/// Start (or reuse) the public tunnel off the UI thread, then copy the link and say how long it will last.
-fn share_publicly(file: String, window: &mut Window, cx: &mut gpui_kit::App) {
-    window.push_notification("Starting a public link…", cx);
+/// The Share dialog: publish the file at a public link, copy that link, publish later edits, or stop.
+fn open_share(ws: &Entity<Workspace>, window: &mut Window, cx: &mut App) {
+    let Some(file) = ws.read(cx).tab().map(|t| t.file.clone()) else {
+        return;
+    };
+    let srv = ws.read(cx).server.clone();
+    window.open_dialog(cx, move |dialog, _, cx| {
+        let link = server::public_link(&file);
+        let publish = |done: &'static str| {
+            let (srv, file) = (srv.clone(), file.clone());
+            move |_: &gpui_kit::ClickEvent, window: &mut Window, cx: &mut App| {
+                let (srv, file) = (srv.clone(), file.clone());
+                window.close_dialog(cx);
+                window.push_notification("Uploading…", cx);
+                off_ui(window, cx, move || {
+                    server::public_share_url(&srv, &file).map(|url| (Some(url), done))
+                });
+            }
+        };
+        let (srv, file) = (srv.clone(), file.clone());
+        let theme = cx.theme().clone();
+        let note = |text: &'static str| {
+            div()
+                .flex_1()
+                .text_sm()
+                .text_color(theme.muted_foreground)
+                .child(text)
+        };
+        let row = || h_flex().items_center().justify_between().gap_3();
+        let main = Button::new("share-main").primary().w_full().h(px(40.));
+        let body = v_flex().gap_3().child(
+            h_flex()
+                .h(px(44.))
+                .px_3()
+                .gap_2()
+                .rounded(px(8.))
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.muted)
+                .child(icon(Lucide::Globe).size(px(16.)))
+                .child(
+                    div()
+                        .flex_1()
+                        .text_sm()
+                        .child("Anyone with the link can view and comment"),
+                ),
+        );
+        let body = match link {
+            None => body
+                .child(
+                    main.label("Create public link")
+                        .on_click(publish("Public link copied")),
+                )
+                .child(note(
+                    "Publishes the design as it is now. Later edits stay private until you publish them.",
+                )),
+            Some(url) => {
+                let copy = copy(url, "Public link");
+                body.child(main.label("Copy link").on_click(move |e, window, cx| {
+                    copy(e, window, cx);
+                    window.close_dialog(cx);
+                }))
+                .child(div().w_full().h_px().bg(theme.border))
+                .child(
+                    row()
+                        .child(note("Edits stay private until you publish them."))
+                        .child(
+                            Button::new("share-update")
+                                .small()
+                                .label("Publish edits")
+                                .on_click(publish("Edits published. Link copied")),
+                        ),
+                )
+                .child(
+                    row()
+                        .child(note("Take the page offline. Comments stay in your file."))
+                        .child(
+                            Button::new("share-stop")
+                                .small()
+                                .label("Stop sharing")
+                                .on_click(move |_, window, cx| {
+                                    let (srv, file) = (srv.clone(), file.clone());
+                                    window.close_dialog(cx);
+                                    // A comment left just before this can take a minute to arrive.
+                                    let (late_srv, late_file) = (srv.clone(), file.clone());
+                                    window
+                                        .spawn(cx, async move |cx| {
+                                            let wait = std::time::Duration::from_secs(90);
+                                            cx.background_executor().timer(wait).await;
+                                            let _ = cx.update(|window, cx| {
+                                                collect_comments(
+                                                    late_srv, late_file, false, window, cx,
+                                                )
+                                            });
+                                        })
+                                        .detach();
+                                    off_ui(window, cx, move || {
+                                        server::stop_sharing(&srv, &file).map(|m| (None, m))
+                                    });
+                                }),
+                        ),
+                )
+            }
+        };
+        dialog.title("Share file").w(px(480.)).child(body)
+    });
+}
+
+/// Add the comments viewers left on the file's public link, and say how many there were. `asked`: the
+/// Comment tool was just picked, so a failure is worth showing; on opening a file it's only logged.
+pub fn collect_comments(
+    srv: server::App,
+    file: String,
+    asked: bool,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if !server::may_have_comments(&file) {
+        return;
+    }
     let task = cx
         .background_executor()
-        .spawn(async move { server::public_share_url(&file) });
+        .spawn(async move { server::collect_comments(&srv, &file) });
+    window
+        .spawn(cx, async move |cx| {
+            let msg = match task.await {
+                Ok(0) => return,
+                Ok(1) => "1 new comment from your public link".to_string(),
+                Ok(n) => format!("{n} new comments from your public link"),
+                Err(e) if asked => format!("Couldn't check for new comments. {e}"),
+                Err(e) => return eprintln!("marker: couldn't check for new comments: {e}"),
+            };
+            let _ = cx.update(|window, cx| window.push_notification(msg, cx));
+        })
+        .detach();
+}
+
+/// Run a network call off the UI thread, then copy the link it returns (if any) and show its message or error.
+fn off_ui(
+    window: &mut Window,
+    cx: &mut gpui_kit::App,
+    work: impl FnOnce() -> Result<(Option<String>, &'static str), String> + Send + 'static,
+) {
+    let task = cx.background_executor().spawn(async move { work() });
     window
         .spawn(cx, async move |cx| {
             let result = task.await;
             let _ = cx.update(|window, cx| match result {
-                Ok((url, stable)) => {
-                    cx.write_to_clipboard(ClipboardItem::new_string(url));
-                    window.push_notification(
-                        if stable {
-                            "Public link copied. It stays the same and works while marker is open"
-                        } else {
-                            "Temporary public link copied. It changes when marker restarts; install Tailscale for a fixed one"
-                        },
-                        cx,
-                    );
+                Ok((url, msg)) => {
+                    if let Some(url) = url {
+                        cx.write_to_clipboard(ClipboardItem::new_string(url));
+                    }
+                    window.push_notification(msg, cx);
                 }
                 Err(e) => window.push_notification(e, cx),
             });

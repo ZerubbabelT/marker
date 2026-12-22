@@ -28,14 +28,9 @@ pub const USER_SELECT_NODE: u64 = 7;
 pub const PING: u64 = 10;
 pub const PONG: u64 = 11;
 pub const FILE_EDIT_BATCH: u64 = 15;
-/// Share links' only write: `{ page, x, y, text, author, node? }`, checked by `share_comment`.
-pub const COMMENT_ADD: u64 = 20;
-/// The reply to a `COMMENT_ADD`: `{ error? }`.
-pub const COMMENT_RESULT: u64 = 21;
 
 /// Where the server listens (the built-in agent's MCP URL points here).
 pub static ADDR: Mutex<String> = Mutex::new(String::new());
-static SHARE_PORT: Mutex<u16> = Mutex::new(0);
 
 /// The file in front in the desktop app; MCP tools use it when no fileId is given.
 pub static ACTIVE: Mutex<String> = Mutex::new(String::new());
@@ -280,7 +275,9 @@ pub fn sweep_unused() -> usize {
     {
         let name = share.file_name();
         let id = name.to_str().and_then(|n| n.strip_suffix(".txt"));
-        if id.is_some_and(|id| !ids.contains(id)) && std::fs::remove_file(share.path()).is_ok() {
+        // A hosted page keeps its token: it's the only way to take the page down.
+        let dead = id.is_some_and(|id| !ids.contains(id) && !hosted(id));
+        if dead && std::fs::remove_file(share.path()).is_ok() {
             removed += 1;
         }
     }
@@ -317,7 +314,7 @@ async fn sync(
     }
     ws.on_upgrade(move |socket| {
         let (a, f) = (app.clone(), file_id.clone());
-        pump(socket, app, file_id, "edit", move |client, mut msg, _| {
+        pump(socket, app, file_id, move |client, mut msg| {
             match msg[T].as_u64() {
                 Some(FILE_EDIT) => {
                     a.apply(&f, client, &[msg["edit"].take()]);
@@ -337,8 +334,6 @@ async fn sync(
     })
 }
 
-type Out = tokio::sync::mpsc::UnboundedSender<Message>;
-
 fn text(v: Value) -> Message {
     Message::Text(v.to_string().into())
 }
@@ -349,13 +344,12 @@ async fn pump(
     socket: axum::extract::ws::WebSocket,
     app: App,
     file_id: String,
-    access: &'static str,
-    mut on_msg: impl FnMut(u64, Value, &Out),
+    mut on_msg: impl FnMut(u64, Value),
 ) {
     let (mut sink, mut stream) = socket.split();
     let (client, file, mut rx) = app.join(&file_id);
     let payload =
-        json!({ T: FILE_PAYLOAD, "file": file, "clientIndex": client, "accessLevel": access });
+        json!({ T: FILE_PAYLOAD, "file": file, "clientIndex": client, "accessLevel": "edit" });
     if sink.send(text(payload)).await.is_err() {
         return;
     }
@@ -393,7 +387,7 @@ async fn pump(
         if msg[T].as_u64() == Some(PING) {
             let _ = out.send(text(json!({ T: PONG })));
         } else {
-            on_msg(client, msg, &out);
+            on_msg(client, msg);
         }
     }
     app.broadcast(
@@ -415,119 +409,161 @@ async fn export_html(
     Html(doc::to_html(&app.doc(&file_id), &node_id)).into_response()
 }
 
-/// The file's share token: unguessable, and the same every time until `reset_share`.
+/// The file's share token: unguessable, and the same every time until `stop_sharing`.
 fn share_token(file_id: &str) -> Option<String> {
     if !valid_id(file_id) {
         return None;
     }
     let dir = data_dir().join("shares");
-    std::fs::create_dir_all(&dir).ok()?;
     let path = dir.join(format!("{file_id}.txt"));
-    let token = std::fs::read_to_string(&path)
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| uuid::Uuid::parse_str(s).is_ok())
-        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    let saved = std::fs::read_to_string(&path).unwrap_or_default();
+    if uuid::Uuid::parse_str(saved.trim()).is_ok() {
+        return Some(saved.trim().to_string());
+    }
+    let token = uuid::Uuid::new_v4().to_string();
+    std::fs::create_dir_all(&dir).ok()?;
     std::fs::write(path, &token).ok()?;
     Some(token)
 }
 
-/// Stops every link to the file (local and public); the next share makes a new one.
-// ponytail: viewers already connected keep their live socket until they reload.
-pub fn reset_share(file_id: &str) -> bool {
-    valid_id(file_id)
-        && std::fs::remove_file(data_dir().join("shares").join(format!("{file_id}.txt"))).is_ok()
+fn hosted_flag(file_id: &str) -> PathBuf {
+    data_dir().join("shares").join(format!("{file_id}.hosted"))
 }
 
-/// A share link that works outside the local network, through a tunnel (see `tunnel`). Slow the first
-/// time; call it off the UI thread. `stable`: the address will be the same next time.
-pub fn public_share_url(file_id: &str) -> Result<(String, bool), String> {
+/// Tokens of the file's stopped links that may still have comments to collect, one per line.
+fn stopped_links(file_id: &str) -> PathBuf {
+    data_dir().join("shares").join(format!("{file_id}.stopped"))
+}
+
+/// Viewers may have left comments that aren't in the file yet.
+pub fn may_have_comments(file_id: &str) -> bool {
+    hosted(file_id) || valid_id(file_id) && stopped_links(file_id).exists()
+}
+
+/// Has a public copy on the share Worker; sharing again updates it.
+pub fn hosted(file_id: &str) -> bool {
+    valid_id(file_id) && hosted_flag(file_id).exists()
+}
+
+/// Shares and stops run one at a time, so a share that finishes late can't revive a stopped link.
+static HOSTING: Mutex<()> = Mutex::new(());
+
+/// Stops the file's link; sharing again makes a new one. Collects waiting comments, then deletes the public
+/// page, and keeps everything if either fails, so stopping never leaves a page online. Blocks on the network.
+pub fn stop_sharing(app: &App, file_id: &str) -> Result<&'static str, String> {
+    let _one = HOSTING.lock().unwrap();
+    if !hosted(file_id) {
+        return Ok("This file isn't shared");
+    }
+    let host = crate::host::host()?;
+    let token = share_token(file_id).ok_or("Could not read the share link")?;
+    collect(app, &host, file_id, &token)?;
+    host.delete(&token)?;
+    // The Worker can take a minute to list a new comment, so `collect_comments` asks again later.
+    let path = stopped_links(file_id);
+    let older = std::fs::read_to_string(&path).unwrap_or_default();
+    std::fs::write(path, format!("{older}{token}\n")).map_err(|e| e.to_string())?;
+    for ext in ["hosted", "txt"] {
+        let _ = std::fs::remove_file(data_dir().join("shares").join(format!("{file_id}.{ext}")));
+    }
+    Ok("Stopped sharing. The old link no longer works")
+}
+
+/// A link that works anywhere, even with marker closed: uploads the file's share page as it is now to
+/// the share Worker (see `host`). Sharing again updates the same link. Blocks on the network.
+pub fn public_share_url(app: &App, file_id: &str) -> Result<String, String> {
+    let host = crate::host::host()?;
+    let _one = HOSTING.lock().unwrap();
     let token = share_token(file_id).ok_or("Could not create share link")?;
-    let port = *SHARE_PORT.lock().unwrap();
-    if port == 0 {
-        return Err("The share server isn't running".into());
-    }
-    let p = crate::tunnel::open(port)?;
-    Ok((format!("{}/s/{token}", p.base), p.stable))
-}
-
-/// Link for read-only viewing on the local network.
-pub fn share_url(file_id: &str) -> Option<String> {
-    let token = share_token(file_id)?;
-    let port = *SHARE_PORT.lock().ok()?;
-    if port == 0 {
-        return None;
-    }
-    let ip = std::net::UdpSocket::bind("0.0.0.0:0")
-        .ok()
-        .and_then(|s| {
-            s.connect("8.8.8.8:80").ok()?;
-            s.local_addr().ok().map(|a| a.ip())
-        })
-        .unwrap_or(std::net::Ipv4Addr::LOCALHOST.into());
-    Some(format!("http://{ip}:{port}/s/{token}"))
-}
-
-async fn shared(Path(token): Path<String>, State(app): State<App>) -> impl IntoResponse {
-    let Some(file_id) = shared_file_id(&token) else {
-        return (axum::http::StatusCode::NOT_FOUND, "share not found").into_response();
+    // Before the upload, so the new page already has them.
+    let collected = if hosted(file_id) {
+        collect(app, &host, file_id, &token)?.1
+    } else {
+        vec![]
     };
-    let doc = app.doc(&file_id);
-    Html(share_page(&doc, &token)).into_response()
+    host.put(&token, &share_page(&app.doc(file_id)))?;
+    std::fs::write(hosted_flag(file_id), "").map_err(|e| e.to_string())?;
+    // If this fails they are only offered again next time, and skipped.
+    if !collected.is_empty() {
+        let _ = host.delete_comments(&token, &collected);
+    }
+    Ok(format!("{}/s/{token}", host.base))
 }
 
-fn shared_file_id(token: &str) -> Option<String> {
-    std::fs::read_dir(data_dir().join("shares"))
-        .into_iter()
-        .flatten()
-        .flatten()
-        .find_map(|e| {
-            let id = e.file_name().to_str()?.strip_suffix(".txt")?.to_owned();
-            (valid_id(&id)
-                && std::fs::read_to_string(e.path())
-                    .ok()
-                    .is_some_and(|stored| stored.trim() == token))
-            .then_some(id)
-        })
+/// The file's public link as it is, without publishing anything. None if it isn't shared.
+pub fn public_link(file_id: &str) -> Option<String> {
+    let host = hosted(file_id).then(crate::host::host)?.ok()?;
+    Some(format!("{}/s/{}", host.base, share_token(file_id)?))
 }
 
-async fn shared_sync(
-    ws: WebSocketUpgrade,
-    Path(token): Path<String>,
-    State(app): State<App>,
-) -> impl IntoResponse {
-    let Some(file_id) = shared_file_id(&token) else {
-        return axum::http::StatusCode::NOT_FOUND.into_response();
-    };
-    ws.on_upgrade(move |socket| {
-        let (a, f) = (app.clone(), file_id.clone());
-        let mut last: Option<std::time::Instant> = None;
-        pump(socket, app, file_id, "view", move |_, msg, out| {
-            if msg[T].as_u64() != Some(COMMENT_ADD) {
-                return;
-            }
-            let reply = |error: &str| {
-                let _ = out.send(text(json!({ T: COMMENT_RESULT, "error": error })));
+/// Adds the comments viewers left on the file's public link, and on ones stopped since; how many were new.
+/// Blocks on the network.
+pub fn collect_comments(app: &App, file_id: &str) -> Result<usize, String> {
+    let _one = HOSTING.lock().unwrap();
+    if !may_have_comments(file_id) {
+        return Ok(0);
+    }
+    let host = crate::host::host()?;
+    let mut new = 0;
+    if hosted(file_id) {
+        let token = share_token(file_id).ok_or("Could not read the share link")?;
+        new += collect(app, &host, file_id, &token)?.0;
+    }
+    let path = stopped_links(file_id);
+    // By then the Worker has stopped taking comments on them and lists every one it took.
+    let settled = std::fs::metadata(&path)
+        .and_then(|m| m.modified())
+        .is_ok_and(|t| t.elapsed().is_ok_and(|a| a.as_secs() > 300));
+    for token in std::fs::read_to_string(&path).unwrap_or_default().lines() {
+        let (n, done) = collect(app, &host, file_id, token)?;
+        new += n;
+        if settled && !done.is_empty() {
+            host.delete_comments(token, &done)?;
+        }
+    }
+    if settled {
+        let _ = std::fs::remove_file(path);
+    }
+    Ok(new)
+}
+
+/// (how many were new, ids on the Worker that are safe to delete). They stay on the Worker until the next
+/// publish, so other viewers keep seeing them. `<file>.seen` remembers what was added, so a comment you
+/// delete doesn't come back.
+fn collect(
+    app: &App,
+    host: &crate::host::Host,
+    file_id: &str,
+    token: &str,
+) -> Result<(usize, Vec<String>), String> {
+    let path = data_dir().join("shares").join(format!("{file_id}.seen"));
+    let mut seen = std::fs::read_to_string(&path).unwrap_or_default();
+    let (mut new, mut done) = (0, vec![]);
+    for c in host.comments(token)? {
+        let Some(id) = c["id"].as_str().filter(|id| comment_id(id)) else {
+            continue;
+        };
+        if !seen.lines().any(|l| l == id) {
+            let Some(edit) = share_comment(&app.doc(file_id), id, &c) else {
+                continue;
             };
-            // A reset link stops writing at once, not only for new visitors.
-            if shared_file_id(&token).as_deref() != Some(f.as_str()) {
-                reply("This share link was reset.");
-                let _ = out.send(Message::Close(None));
-                return;
-            }
-            // One comment per 2 s per socket; `share_comment` also caps the whole file.
-            if last.is_some_and(|t| t.elapsed().as_secs() < 2) {
-                return reply("Wait a moment before sending another comment.");
-            }
-            let Some(edit) = share_comment(&a.doc(&f), &msg) else {
-                return reply("That comment couldn't be saved.");
-            };
-            // From client 0, so the commenter's own page gets the edit back too.
-            a.apply(&f, 0, &[edit]);
-            last = Some(std::time::Instant::now());
-            let _ = out.send(text(json!({ T: COMMENT_RESULT })));
-        })
-    })
+            // From client 0, so the open tab gets it too.
+            new += app.apply(file_id, 0, &[edit]);
+            seen.push_str(id);
+            seen.push('\n');
+        }
+        done.push(id.to_string());
+    }
+    if new > 0 {
+        std::fs::write(path, seen).map_err(|e| e.to_string())?;
+    }
+    Ok((new, done))
+}
+
+/// Ids the Worker makes: `c` and a UUID's hex. Nothing else may become part of an edit's path.
+fn comment_id(id: &str) -> bool {
+    id.strip_prefix('c')
+        .is_some_and(|h| h.len() == 32 && h.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
 /// Every comment, oldest first; the share page numbers them like the editor (resolved ones keep their number).
@@ -545,19 +581,18 @@ fn all_comments(doc: &Value) -> Vec<Value> {
     list
 }
 
-/// The one edit a share link may make: a new comment, built here from checked fields so a viewer
-/// can't touch anything else in the file. None if the page, layer, spot, text or name don't hold up.
 const MAX_COMMENTS: usize = 1000;
-const MAX_SHARED_PER_MINUTE: usize = 20;
 
-fn share_comment(doc: &Value, msg: &Value) -> Option<Value> {
-    let page = msg["page"].as_str().filter(|p| {
-        doc["pages"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .any(|q| q["id"] == *p)
-    })?;
+/// The one edit a share link may make: a new comment, built here from checked fields so a viewer
+/// can't touch anything else in the file. None if the spot, text or name don't hold up, or the file is full.
+/// The design may have changed since the page was published: a comment on a deleted page moves to the first one.
+fn share_comment(doc: &Value, id: &str, msg: &Value) -> Option<Value> {
+    let pages = doc["pages"].as_array()?;
+    let page = pages
+        .iter()
+        .find(|p| p["id"].is_string() && p["id"] == msg["page"])
+        .or(pages.first())?["id"]
+        .as_str()?;
     let text = msg["text"].as_str()?.trim();
     let author = msg["author"].as_str()?.trim();
     let (x, y) = (msg["x"].as_f64()?, msg["y"].as_f64()?);
@@ -567,39 +602,21 @@ fn share_comment(doc: &Value, msg: &Value) -> Option<Value> {
         || author.chars().count() > 60
         // The app shows its own comments as "You".
         || author.eq_ignore_ascii_case("you")
+        || doc["comments"].as_object().map_or(0, |c| c.len()) >= MAX_COMMENTS
     {
         return None;
     }
-    if !(x.is_finite() && y.is_finite()) {
-        return None;
-    }
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs());
-    // Counted from the file, so the cap holds across every socket and link (each comment rewrites the file).
-    let comments = doc["comments"].as_object();
-    let recent = comments
-        .into_iter()
-        .flatten()
-        .filter(|(_, c)| {
-            c["author"].is_string() && c["at"].as_u64().is_some_and(|at| at + 60 > now)
-        })
-        .count();
-    if comments.map_or(0, |c| c.len()) >= MAX_COMMENTS || recent >= MAX_SHARED_PER_MINUTE {
-        return None;
-    }
-    let mut value = json!({ "page": page, "x": x, "y": y, "text": text, "author": author, "at": now, "resolved": false });
-    if let Some(node) = msg["node"].as_str() {
-        doc["nodes"].get(node)?;
+    let mut value = json!({ "page": page, "x": x, "y": y, "text": text, "author": author, "at": msg["at"].as_u64()?, "resolved": false });
+    // Kept even if the layer is gone, like comments made in the app.
+    if let Some(node) = msg["node"].as_str().filter(|n| n.len() <= 64) {
         value["node"] = json!(node);
     }
-    let id = format!("c{}", uuid::Uuid::new_v4().simple());
     Some(json!({ "type": "add", "path": format!("/comments/{id}"), "value": value }))
 }
 
 /// Read-only viewer laid out like the desktop editor: each page's root frames as server-rendered SVG, plus
 /// every laid-out node's box and styles as JSON so the page draws the layer tree, selection and properties.
-fn share_page(doc: &Value, token: &str) -> String {
+fn share_page(doc: &Value) -> String {
     let tokens = crate::canvas::tokens(doc);
     let (mut art, mut pages) = (String::new(), Vec::new());
     let mut kinds = std::collections::HashSet::new();
@@ -671,11 +688,9 @@ fn share_page(doc: &Value, token: &str) -> String {
             })?
         })
         .collect();
-    let msg = json!({ "COMMENT_ADD": COMMENT_ADD, "COMMENT_RESULT": COMMENT_RESULT,
-        "FILE_EDIT": FILE_EDIT, "FILE_EDIT_BATCH": FILE_EDIT_BATCH });
     let title = crate::draw::esc(doc["name"].as_str().unwrap_or("Shared design"));
     // `<` only occurs inside JSON strings, so escaping it keeps `</script>` in a label harmless.
-    let data = json!({ "pages": pages, "icons": icons, "comments": all_comments(doc), "msg": msg })
+    let data = json!({ "pages": pages, "icons": icons, "comments": all_comments(doc) })
         .to_string()
         .replace('<', "\\u003c");
     // The canvas arrow the editor uses (`app::cursor`), tip at (4, 3).
@@ -695,7 +710,6 @@ fn share_page(doc: &Value, token: &str) -> String {
         ("__ART__", &art),
         ("__DATA__", &data),
         ("__JS__", include_str!("share.js")),
-        ("__TOKEN__", token),
     ] {
         let (head, tail) = rest.split_once(marker).expect("share.html marker");
         out.push_str(head);
@@ -719,37 +733,9 @@ async fn asset(Path((file_id, name)): Path<(String, String)>) -> impl IntoRespon
     ([(axum::http::header::CONTENT_TYPE, mime)], bytes).into_response()
 }
 
-/// The editor's own fonts for the share page, so its chrome and canvas text match the app. Fixed list, no paths.
-async fn share_font(Path(name): Path<String>) -> impl IntoResponse {
-    let bytes: &'static [u8] = match name.as_str() {
-        "Inter-Regular.ttf" => include_bytes!("../assets/fonts/Inter-Regular.ttf"),
-        "Inter-Medium.ttf" => include_bytes!("../assets/fonts/Inter-Medium.ttf"),
-        "Inter-SemiBold.ttf" => include_bytes!("../assets/fonts/Inter-SemiBold.ttf"),
-        "Inter-Bold.ttf" => include_bytes!("../assets/fonts/Inter-Bold.ttf"),
-        "Inter-Black.ttf" => include_bytes!("../assets/fonts/Inter-Black.ttf"),
-        "GeistMono-Medium.ttf" => include_bytes!("../assets/fonts/GeistMono-Medium.ttf"),
-        _ => return axum::http::StatusCode::NOT_FOUND.into_response(),
-    };
-    use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE};
-    (
-        [
-            (CONTENT_TYPE, "font/ttf"),
-            (CACHE_CONTROL, "public, max-age=31536000, immutable"),
-        ],
-        bytes,
-    )
-        .into_response()
-}
-
-fn share_routes() -> Router<App> {
-    Router::new()
-        .route("/s/{token}", get(shared))
-        .route("/share-sync/{token}", get(shared_sync))
-        .route("/share-font/{name}", get(share_font))
-}
 /// The main listener is for this machine only. Browsers don't apply CORS to WebSockets, so without this
 /// any page you visit could open `/sync/<file>` and read or rewrite your designs; and a loopback Host
-/// stops DNS rebinding. Non-browser clients send no Origin; the share page sends its own address.
+/// stops DNS rebinding. Non-browser clients send no Origin.
 fn local_request(h: &HeaderMap) -> bool {
     let host = h
         .get(header::HOST)
@@ -796,22 +782,8 @@ fn local_router(app: App) -> Router {
         )
         .route("/files/{file_id}/html/{node_id}", get(export_html))
         .route("/assets/{file_id}/{name}", get(asset))
-        .merge(share_routes())
         .layer(axum::middleware::from_fn(local_only))
         .with_state(app)
-}
-
-/// Share links get a separate LAN listener with only token-scoped, read-only routes.
-pub async fn serve_shared(app: App, port: u16) {
-    let router = share_routes().with_state(app);
-    match tokio::net::TcpListener::bind(("0.0.0.0", port)).await {
-        Ok(listener) => {
-            *SHARE_PORT.lock().unwrap() = listener.local_addr().map_or(port, |a| a.port());
-            println!("marker read-only sharing on port {port}");
-            let _ = axum::serve(listener, router).await;
-        }
-        Err(e) => eprintln!("marker: could not bind share server on port {port}: {e}"),
-    }
 }
 
 /// Tests that touch files get their own data dir, one at a time (the env var is process-wide).
@@ -869,11 +841,7 @@ mod tests {
         let html = "/files/demo/html/x";
         assert_eq!(status(port, html, &local, ""), 200);
         let same = format!("Origin: http://{local}\r\n");
-        assert_eq!(
-            status(port, html, &local, &same),
-            200,
-            "the share page's own socket"
-        );
+        assert_eq!(status(port, html, &local, &same), 200, "its own address");
         let evil = "Origin: https://evil.example\r\n";
         assert_eq!(status(port, html, &local, evil), 403);
         assert_eq!(
@@ -959,126 +927,57 @@ mod tests {
     }
 
     #[test]
-    fn share_links_are_persisted_and_resolve_only_to_their_file() {
-        let _guard = super::test_data("share-token");
-        *super::ADDR.lock().unwrap() = "127.0.0.1:29980".into();
-        *super::SHARE_PORT.lock().unwrap() = 29981;
-        let first = super::share_url("design").unwrap();
-        assert_eq!(first, super::share_url("design").unwrap());
-        let token = first.rsplit('/').next().unwrap();
-        assert_ne!(token, "design");
-        assert_eq!(super::shared_file_id(token).as_deref(), Some("design"));
-        assert!(super::shared_file_id("not-a-token").is_none());
-        // Resetting kills the old link and the next share gets a new one.
-        assert!(super::reset_share("design"));
-        assert!(super::shared_file_id(token).is_none());
-        let next = super::share_url("design").unwrap();
-        assert_ne!(next, first);
-        assert!(!super::reset_share("../design"));
-    }
-
-    #[test]
     fn share_comments_only_add_a_checked_comment() {
         let d = crate::doc::welcome_file("design");
-        let ok = json!({ "page": "page-1", "x": 10, "y": 20, "text": " Bigger logo? ", "author": "Sam", "node": "hello" });
-        let e = super::share_comment(&d, &ok).unwrap();
-        assert!(e["path"].as_str().unwrap().starts_with("/comments/c"));
-        assert_eq!(e["value"]["text"], "Bigger logo?");
-        assert_eq!(e["value"]["author"], "Sam");
-        assert_eq!(e["value"]["node"], "hello");
-        assert_eq!(e["value"]["resolved"], false);
-        let bad = |k: &str, v: Value| {
+        let id = format!("c{}", "0a".repeat(16));
+        assert!(super::comment_id(&id));
+        for bad in ["", "c", "c/../nodes/hello", &id[1..], &format!("{id}/text")] {
+            assert!(!super::comment_id(bad), "{bad}");
+        }
+        let ok = json!({ "page": "page-1", "x": 10, "y": 20, "text": " Bigger logo? ", "author": "Sam", "node": "hello", "at": 5 });
+        let add = |m: &Value| super::share_comment(&d, &id, m);
+        let e = add(&ok).unwrap();
+        assert_eq!(
+            e,
+            json!({ "type": "add", "path": format!("/comments/{id}"), "value": {
+            "page": "page-1", "x": 10.0, "y": 20.0, "text": "Bigger logo?", "author": "Sam", "node": "hello", "at": 5, "resolved": false } })
+        );
+        let with = |k: &str, v: Value| {
             let mut m = ok.clone();
             m[k] = v;
-            assert!(super::share_comment(&d, &m).is_none(), "{k}");
+            add(&m)
         };
-        bad("page", json!("nope"));
-        bad("node", json!("nope"));
-        bad("text", json!("   "));
-        bad("text", json!("x".repeat(2001)));
-        bad("author", json!(""));
-        bad("author", json!("x".repeat(61)));
-        bad("author", json!(" you "));
-        bad("x", json!("1"));
-        // Extra fields can't widen the edit.
-        let mut sneaky = ok.clone();
-        sneaky["path"] = json!("/nodes/hello");
-        sneaky["resolved"] = json!(true);
-        let e = super::share_comment(&d, &sneaky).unwrap();
-        assert!(e["path"].as_str().unwrap().starts_with("/comments/"));
-        assert_eq!(e["value"]["resolved"], false);
-    }
-
-    #[test]
-    fn share_comments_are_capped_per_file_not_per_socket() {
-        let ok = json!({ "page": "page-1", "x": 1, "y": 2, "text": "hi", "author": "Sam" });
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_secs();
-        let with = |n: usize, at: u64, author: bool| {
-            let mut d = crate::doc::welcome_file("design");
-            for i in 0..n {
-                let mut c = json!({ "page": "page-1", "x": 0, "y": 0, "text": "x", "at": at });
-                if author {
-                    c["author"] = json!("Sam");
-                }
-                d["comments"][format!("c{i}")] = c;
-            }
-            d
-        };
-        let n = super::MAX_SHARED_PER_MINUTE;
-        assert!(
-            super::share_comment(&with(n, now, true), &ok).is_none(),
-            "a burst from links"
-        );
-        assert!(
-            super::share_comment(&with(n, now - 120, true), &ok).is_some(),
-            "older ones"
-        );
-        assert!(
-            super::share_comment(&with(n, now, false), &ok).is_some(),
-            "the designer's own"
-        );
-        let full = with(super::MAX_COMMENTS, 0, true);
-        assert!(super::share_comment(&full, &ok).is_none(), "a full file");
-    }
-
-    #[test]
-    fn share_viewers_reload_once_editing_pauses_not_on_every_edit() {
-        let js = include_str!("share.js");
-        let onmessage = &js[js.find("sock.onmessage").unwrap()..js.find("sock.onclose").unwrap()];
-        assert!(!onmessage.contains("location.reload()"), "{onmessage}");
-        assert!(onmessage.contains("reloadSoon()"));
-    }
-
-    #[test]
-    fn shared_page_renders_pages_and_uses_only_the_read_only_socket() {
-        let d = crate::doc::welcome_file("design");
-        let page = super::share_page(&d, "secret-token");
-        assert!(page.contains("Hello, World"));
-        assert!(page.contains("Read only"));
-        assert!(page.contains("class=world"));
-        assert!(page.contains("function fit()"));
-        assert!(
-            !["__CSS__", "__ART__", "__DATA__", "__JS__", "__TOKEN__"]
-                .iter()
-                .any(|m| page.contains(m))
-        );
-        assert!(page.contains("/share-sync/secret-token"));
-        assert!(!page.contains("/sync/design"));
+        for (k, v) in [
+            ("text", json!("   ")),
+            ("text", json!("x".repeat(2001))),
+            ("author", json!("")),
+            ("author", json!("x".repeat(61))),
+            ("author", json!(" you ")),
+            ("x", json!("1")),
+        ] {
+            assert!(with(k, v.clone()).is_none(), "{k} {v}");
+        }
+        // Extra fields can't widen the edit, and a page deleted since publishing doesn't lose the comment.
+        assert_eq!(with("path", json!("/nodes/hello")), Some(e.clone()));
+        assert_eq!(with("resolved", json!(true)), Some(e.clone()));
+        assert_eq!(with("page", json!("deleted")), Some(e));
     }
 
     #[test]
     fn the_share_page_has_every_icon_it_names_and_the_editors_layer_icons() {
         let d = crate::doc::welcome_file("design");
-        let page = super::share_page(&d, "t");
+        let page = super::share_page(&d);
         let data = page.split_once("id=\"data\"").unwrap().1;
         let data: Value = serde_json::from_str(
             &data[data.find('{').unwrap()..data.find("</script>").unwrap()].replace("\\u003c", "<"),
         )
         .unwrap();
         let icons = data["icons"].as_object().unwrap();
+        assert!(
+            !["__CSS__", "__ART__", "__DATA__", "__JS__"]
+                .iter()
+                .any(|m| page.contains(m))
+        );
         let src = [include_str!("share.html"), include_str!("share.js")].concat();
         let named = src
             .split(['\'', '"'])

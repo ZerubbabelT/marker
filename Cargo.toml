@@ -1,6 +1,6 @@
 [package]
 name = "marker"
-version = "0.1.3"
+version = "0.1.4"
 edition = "2024"
 
 [dependencies]
@@ -23,8 +23,6 @@ uuid = { version = "1", features = ["v4"] }
 [target.'cfg(target_os = "linux")'.dependencies]
 # The Wayland backend, vendored (see [patch.crates-io]); marker calls its UI zoom.
 gpui-pre-linux = "=0.3.11"
-# prctl(PR_SET_PDEATHSIG): a share tunnel stops when marker does.
-libc = "0.2"
 
 [dev-dependencies]
 gpui-pre = { version = "=0.3.11", features = ["test-support"] }

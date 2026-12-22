@@ -1,0 +1,18 @@
+# Hosts marker's public share links: marker PUTs a rendered share page, anyone with the link GETs it.
+# Deploy: see README.md next to this file.
+name = "marker-share"
+main = "index.js"
+compatibility_date = "2026-11-01"
+
+# The share page loads its fonts from /share-font/<name>.
+assets = { directory = "../assets/fonts", binding = "FONTS" }
+
+[[kv_namespaces]]
+binding = "SHARES"
+id = "7beaf4c23f2f4292a7a30a40ed59b3fd"
+
+# New comments per link: 10 a minute.
+[[ratelimits]]
+name = "COMMENT_RATE"
+namespace_id = "1001"
+simple = { limit = 10, period = 60 }

@@ -33,9 +33,9 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     App, AppContext as _, ClipboardItem, Context, Entity, ExternalPaths, FocusHandle, Hsla,
-    InteractiveElement, IntoElement, KeyBinding, ParentElement, Render, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Window, WindowBounds, WindowOptions, actions,
-    div, prelude::FluentBuilder, px, size,
+    InteractiveElement, IntoElement, KeyBinding, ParentElement, Render, ScrollEvent, ScrollHandle,
+    SharedString, StatefulInteractiveElement, Styled, Subscription, Window, WindowBounds,
+    WindowOptions, actions, div, point, prelude::FluentBuilder, px, size,
 };
 use serde_json::{Value, json};
 use std::{collections::HashMap, rc::Rc, sync::Arc};
@@ -172,8 +172,13 @@ pub struct Workspace {
     files: Vec<String>,
     /// The dashboard shows files as rows instead of cards.
     dash_list: bool,
+    dash_scroll: ScrollHandle,
+    /// Where the mouse wheel is gliding the dashboard to, and when it last moved.
+    dash_glide: Option<(f32, std::time::Instant)>,
     /// The comment composer or thread open on the canvas.
     comment: Option<comments::Popover>,
+    /// The file and whether the Comment tool was on when its public link was last checked for comments.
+    comments_checked: (String, bool),
     wake: server::Wake,
     painter: Rc<paint::Images>,
     canvas: CanvasState,
@@ -243,7 +248,10 @@ impl Workspace {
             side: Side::Layers,
             files: server::list_files(),
             dash_list: false,
+            dash_scroll: ScrollHandle::new(),
+            dash_glide: None,
             comment: None,
+            comments_checked: Default::default(),
             wake,
             painter: Rc::default(),
             canvas: CanvasState::default(),
@@ -792,7 +800,39 @@ impl Workspace {
         )
     }
 
-    fn dashboard(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    /// Mouse wheels move in notches, so glide to where they point; touchpads are already smooth.
+    fn dashboard_wheel(&mut self, e: &ScrollEvent, window: &Window, cx: &mut Context<Self>) {
+        let at = self.dash_scroll.offset();
+        let by = f32::from(e.delta.pixel_delta(window.line_height()).y);
+        let now = std::time::Instant::now();
+        let (from, last) = self.dash_glide.unwrap_or((at.y.into(), now));
+        if e.delta.precise() || cx.reduce_motion() {
+            self.dash_glide = None;
+            self.dash_scroll.set_offset(point(at.x, at.y + px(by)));
+        } else {
+            self.dash_glide = Some((from + by, last));
+        }
+        cx.notify();
+    }
+
+    fn dashboard(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        if let Some((to, last)) = self.dash_glide {
+            let now = std::time::Instant::now();
+            let at = self.dash_scroll.offset();
+            // Every step, as switching to rows mid-glide moves the end.
+            let end = -f32::from(self.dash_scroll.max_offset().y);
+            let to = to.clamp(end.min(0.), 0.);
+            let y = glide(at.y.into(), to, (now - last).as_secs_f32());
+            self.dash_scroll.set_offset(point(at.x, px(y)));
+            self.dash_glide = (y != to).then_some((to, now));
+            if y != to {
+                window.request_animation_frame();
+            }
+        }
         let files = self.files.clone();
         let current = self.active.map(|i| self.tabs[i].file.clone());
         let list = self.dash_list;
@@ -926,6 +966,7 @@ impl Workspace {
         v_flex()
             .size_full()
             .bg(gpui_kit::rgb(0x222222))
+            .on_scroll(cx.listener(|ws, e, window, cx| ws.dashboard_wheel(e, window, cx)))
             .px(px(80.))
             .pt(px(20.))
             .child(
@@ -970,7 +1011,9 @@ impl Workspace {
                     .id("files")
                     .flex_1()
                     .pt(px(31.))
-                    .overflow_y_scroll()
+                    // Not `overflow_y_scroll`: that jumps a whole notch. `dashboard_wheel` moves it.
+                    .overflow_hidden()
+                    .track_scroll(&self.dash_scroll)
                     .child(grid),
             )
     }
@@ -1174,9 +1217,19 @@ impl Render for Workspace {
             if *active != tab.file {
                 *active = tab.file.clone();
             }
+            drop(active);
+            // Opening or switching to a file, or picking the Comment tool, looks for viewers' comments.
+            let now = (tab.file.clone(), tab.tool == Tool::Comment);
+            if self.comments_checked != now {
+                let opened = self.comments_checked.0 != now.0;
+                self.comments_checked = now.clone();
+                if opened || now.1 {
+                    props::collect_comments(self.server.clone(), now.0, now.1, window, cx);
+                }
+            }
         }
         let body = if self.active.is_none() {
-            self.dashboard(cx).into_any_element()
+            self.dashboard(window, cx).into_any_element()
         } else {
             let rail = left::tool_rail(self, cx);
             let canvas = self.canvas_area(window, cx);
@@ -1255,6 +1308,13 @@ impl Render for Workspace {
             )
             .child(div().flex_1().min_h_0().child(body))
     }
+}
+
+/// The next step from `at` towards `to` after `dt` seconds: fast at first, then easing in, the same at any
+/// frame rate. Lands exactly on `to`.
+fn glide(at: f32, to: f32, dt: f32) -> f32 {
+    let next = to + (at - to) * (-dt / 0.07).exp();
+    if (next - to).abs() < 0.5 { to } else { next }
 }
 
 /// Bytes of a PNG/JPG named by pasted text: a path, or a file:// URI.
