@@ -753,6 +753,10 @@ fn share_page(doc: &Value) -> String {
     let mut rest = include_str!("share.html");
     for (marker, value) in [
         ("__TITLE__", title.as_str()),
+        (
+            "__ICON__",
+            &crate::render::base64(include_bytes!("../assets/marker.svg")),
+        ),
         ("__CSS__", &css),
         ("__TITLE__", &title),
         ("__TITLE__", &title),
