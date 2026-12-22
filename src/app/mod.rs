@@ -1006,6 +1006,9 @@ impl Render for Workspace {
             }
         }
         self.watch_saves(window, cx);
+        if self.active.is_some() {
+            self.finish_rename(cx);
+        }
         let body = if self.active.is_none() {
             self.dashboard(window, cx).into_any_element()
         } else {

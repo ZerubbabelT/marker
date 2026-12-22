@@ -11,9 +11,9 @@ use gpui_kit::component::{
     v_flex,
 };
 use gpui_kit::{
-    AnyElement, Context, Entity, InteractiveElement, IntoElement, ParentElement, ScrollEvent,
-    SharedString, StatefulInteractiveElement, Styled, Window, assets::IconName as Lucide, div,
-    point, prelude::FluentBuilder, px,
+    AnyElement, Context, Entity, InteractiveElement, IntoElement, MouseButton, ParentElement,
+    ScrollEvent, SharedString, StatefulInteractiveElement, Styled, Window,
+    assets::IconName as Lucide, div, point, prelude::FluentBuilder, px,
 };
 use serde_json::json;
 
@@ -23,7 +23,6 @@ struct SaveToast;
 impl Workspace {
     pub(super) fn show_dashboard(&mut self) {
         self.active = None;
-        self.renaming_file = None;
         self.refresh_files();
     }
 
@@ -105,37 +104,48 @@ impl Workspace {
             return div().truncate().child(name).into_any_element();
         }
         let key = format!("file-name:{file}");
-        let done = self.committed.contains_key(&key);
-        let (state, typed) = self.field(&key, &name, window, cx);
-        if !done {
-            return div()
-                // Escape keeps the old name.
-                .capture_key_down(cx.listener(|ws, e: &gpui_kit::KeyDownEvent, _, cx| {
-                    if e.keystroke.key == "escape" {
-                        ws.renaming_file = None;
-                        cx.stop_propagation();
-                        cx.notify();
-                    }
-                }))
-                .child(Input::new(&state).xsmall())
-                .into_any_element();
+        // Enter, or focus moved to another field.
+        if self.committed.remove(&key).is_some() {
+            self.finish_rename(cx);
+            let doc = self.server.doc(file);
+            let name = doc["name"].as_str().unwrap_or(&name).to_string();
+            return div().truncate().child(name).into_any_element();
         }
-        self.renaming_file = None;
-        let typed = typed
-            .map(|t| t.trim().to_string())
-            .filter(|t| !t.is_empty());
-        if let Some(new) = &typed {
-            let edit = json!({ "type": "add", "path": "/name", "value": new });
-            let srv = self.server.clone();
-            match self.tabs.iter_mut().find(|t| t.file == file) {
-                Some(tab) => tab.commit(&srv, vec![edit]),
-                None => _ = srv.apply(file, 0, &[edit]),
-            }
-        }
+        let (state, _) = self.field(&key, &name, window, cx);
         div()
-            .truncate()
-            .child(typed.unwrap_or(name))
+            // Escape keeps the old name.
+            .capture_key_down(cx.listener(|ws, e: &gpui_kit::KeyDownEvent, _, cx| {
+                if e.keystroke.key == "escape" {
+                    ws.renaming_file = None;
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            }))
+            // A click anywhere else on the dashboard saves; one in the field doesn't.
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(Input::new(&state).xsmall())
             .into_any_element()
+    }
+
+    /// Saves the name being typed. Also called when a file opens over the dashboard: the field goes away
+    /// without reporting that it lost focus.
+    pub(super) fn finish_rename(&mut self, cx: &mut Context<Self>) {
+        let Some(file) = self.renaming_file.take() else {
+            return;
+        };
+        let Some(state) = self.fields.get(&format!("file-name:{file}")) else {
+            return;
+        };
+        let new = state.read(cx).value().trim().to_string();
+        if new.is_empty() || self.server.doc(&file)["name"] == new.as_str() {
+            return;
+        }
+        let edit = json!({ "type": "add", "path": "/name", "value": new });
+        let srv = self.server.clone();
+        match self.tabs.iter_mut().find(|t| t.file == file) {
+            Some(tab) => tab.commit(&srv, vec![edit]),
+            None => _ = srv.apply(&file, 0, &[edit]),
+        }
     }
 
     fn start_rename(&mut self, file: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -361,6 +371,13 @@ impl Workspace {
             .size_full()
             .bg(gpui_kit::rgb(0x222222))
             .on_scroll(cx.listener(|ws, e, window, cx| ws.dashboard_wheel(e, window, cx)))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|ws, _, _, cx| {
+                    ws.finish_rename(cx);
+                    cx.notify();
+                }),
+            )
             .px(px(80.))
             .pt(px(20.))
             .child(

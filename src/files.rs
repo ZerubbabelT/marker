@@ -103,12 +103,12 @@ pub fn backup_time(file_id: &str) -> Option<SystemTime> {
         .ok()
 }
 
-/// Puts the backup in place of a damaged file, which goes to the trash.
+/// Puts the backup in place of a damaged file, after copying that to the trash.
 pub fn restore_backup(file_id: &str) -> Result<(), String> {
     let bytes = std::fs::read(backup_path(file_id)).map_err(|e| e.to_string())?;
     let damaged = trash_path(&format!("{file_id}-damaged"));
     std::fs::create_dir_all(damaged.parent().unwrap()).map_err(|e| e.to_string())?;
-    std::fs::rename(path(file_id), damaged).map_err(|e| e.to_string())?;
+    std::fs::copy(path(file_id), damaged).map_err(|e| e.to_string())?;
     write(&path(file_id), &bytes, true).map_err(|e| e.to_string())
 }
 
@@ -228,6 +228,8 @@ mod tests {
         std::fs::create_dir(&block).unwrap();
         rename(&app, "Two");
         assert_eq!(app.unsaved().unwrap().0, "Two");
+        assert!(app.delete_file("a").is_err(), "would lose the unsaved name");
+        assert!(path("a").exists());
         std::fs::remove_dir(block).unwrap();
         app.retry_saves();
         assert!(app.unsaved().is_none());

@@ -175,6 +175,10 @@ impl App {
             return Err("This file has a public link. Open it and stop sharing first".into());
         }
         let mut rooms = self.rooms.lock().unwrap();
+        // Take edits that couldn't be saved along, or keep the file.
+        if let Some(r) = rooms.get(file_id).filter(|r| r.unsaved.is_some()) {
+            files::save(file_id, &r.doc)?;
+        }
         files::trash(file_id)?;
         rooms.remove(file_id);
         Ok(())
@@ -590,7 +594,10 @@ fn collect(
                 continue;
             };
             // From client 0, so the open tab gets it too.
-            new += app.apply(file_id, 0, &[edit]);
+            if app.apply(file_id, 0, &[edit]) == 0 {
+                continue; // deleted meanwhile: it stays on the Worker
+            }
+            new += 1;
             seen.push_str(id);
             seen.push('\n');
         }
