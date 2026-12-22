@@ -6,6 +6,7 @@ mod comments;
 mod connect;
 pub mod cursor;
 mod dashboard;
+mod launcher;
 mod left;
 mod paint;
 mod props;
@@ -1628,6 +1629,7 @@ fn window_size() -> gpui_kit::Size<gpui_kit::Pixels> {
 }
 
 pub fn run(server: server::App, rt: tokio::runtime::Handle, addr: String) {
+    launcher::install();
     gpui_kit::application().with_assets(Icons).run(move |cx| {
         setup(cx);
         cx.on_window_closed(|cx, _| cx.quit()).detach();
