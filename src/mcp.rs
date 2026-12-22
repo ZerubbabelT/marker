@@ -286,6 +286,9 @@ fn call_text(app: &App, from: u64, name: &str, a: &Value) -> Result<String, Stri
     if !crate::server::valid_id(file) {
         return Err("Invalid fileId".into());
     }
+    if let Some(why) = app.problem(file) {
+        return Err(why);
+    }
     let d = app.doc(file);
     let node = |key: &str| -> Result<String, String> {
         let id = a[key].as_str().ok_or(format!("{key} is required"))?;
