@@ -1,16 +1,28 @@
 use gpui_kit::{
-    Anchor, App, IntoElement, Styled, Window,
+    Anchor, App, IntoElement, ParentElement, Styled, Window,
     component::{
         Sizable, WindowExt,
         button::{Button, ButtonVariants},
         notification::Notification,
+        progress::Progress,
+        v_flex,
     },
+    div,
 };
 use serde_json::Value;
 
 const RELEASE: &str = "https://api.github.com/repos/ZerubbabelT/marker/releases/latest";
 
-pub fn available() -> Option<(String, String)> {
+#[derive(Clone)]
+pub struct Release {
+    pub version: String,
+    /// Its page on GitHub.
+    url: String,
+    /// Bytes to download, 0 if unknown.
+    size: u64,
+}
+
+pub fn available() -> Option<Release> {
     let response = release_response(
         || {
             std::process::Command::new("gh")
@@ -42,10 +54,17 @@ pub fn available() -> Option<(String, String)> {
         },
     )?;
     let release: Value = serde_json::from_slice(&response).ok()?;
-    Some((
-        release["tag_name"].as_str()?.to_string(),
-        release["html_url"].as_str()?.to_string(),
-    ))
+    Some(Release {
+        version: release["tag_name"].as_str()?.to_string(),
+        url: release["html_url"].as_str()?.to_string(),
+        size: release["assets"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|a| a["name"].as_str() == ASSET)
+            .and_then(|a| a["size"].as_u64())
+            .unwrap_or(0),
+    })
 }
 
 fn release_response(
@@ -62,13 +81,18 @@ const ASSET: Option<&str> = if cfg!(all(target_os = "linux", target_arch = "x86_
     None
 };
 
+/// Where the new version is downloaded to: beside the running one, so it can be swapped in atomically.
+fn download_path() -> std::io::Result<std::path::PathBuf> {
+    Ok(std::env::current_exe()?.with_file_name(".marker-update"))
+}
+
 /// Downloads release `tag` next to the running binary, checks it against the release's published SHA-256,
 /// and swaps it in. Returns the path to restart. Blocks for the download; call it off the UI thread.
 pub fn install(tag: &str) -> Result<std::path::PathBuf, String> {
     let asset = ASSET.ok_or("No automatic update for this platform")?;
     // Read before the swap: afterwards /proc/self/exe points at the replaced file.
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let tmp = exe.with_file_name(".marker-update");
+    let tmp = download_path().map_err(|e| e.to_string())?;
     let sum = exe.with_file_name(".marker-update.sha256");
     let result = if fetch(tag, asset, &tmp) && fetch(tag, &format!("{asset}.sha256"), &sum) {
         std::fs::read_to_string(&sum)
@@ -165,39 +189,70 @@ fn toast() -> Notification {
 }
 
 /// A small corner card: the versions and an Update now button.
-pub fn show(version: &str, url: &str, window: &mut Window, cx: &mut App) {
-    let (version, url) = (version.to_string(), url.to_string());
+pub fn show(release: Release, window: &mut Window, cx: &mut App) {
     let note = toast()
         .title("New update available")
-        .message(format!("v{} → {version}", env!("CARGO_PKG_VERSION")))
+        .message(format!(
+            "v{} → {}",
+            env!("CARGO_PKG_VERSION"),
+            release.version
+        ))
         .content(move |_, _, _| {
-            let (version, url) = (version.clone(), url.clone());
+            let release = release.clone();
             Button::new("update-now")
                 .primary()
                 .small()
                 .w_full()
                 .mt_2()
                 .label("Update now")
-                .on_click(move |_, window, cx| update_now(&version, &url, window, cx))
+                .on_click(move |_, window, cx| update_now(&release, window, cx))
                 .into_any_element()
         });
     window.push_notification(note, cx);
 }
 
-/// Installs `version` in the background and restarts into it; the release page is the fallback.
-fn update_now(version: &str, url: &str, window: &mut Window, cx: &mut App) {
-    if ASSET.is_none() {
-        cx.open_url(url);
+/// The toast while updating: how much of `size` has arrived in `file`, then that it's installing.
+fn progress(version: &str, file: std::path::PathBuf, size: u64) -> Notification {
+    // The most seen so far: the file is moved away once it's complete.
+    let seen = std::cell::Cell::new(0);
+    toast()
+        .title(format!("Updating to {version}"))
+        .content(move |_, window, _| {
+            let now = std::fs::metadata(&file).map_or(0, |m| m.len());
+            seen.set(seen.get().max(now));
+            window.request_animation_frame();
+            let mb = |bytes: u64| bytes as f64 / 1e6;
+            let done = size > 0 && seen.get() >= size;
+            let text = match size {
+                _ if done => "Installing… marker restarts when it's done".to_string(),
+                0 => format!("{:.0} MB downloaded", mb(seen.get())),
+                _ => format!("{:.0} of {:.0} MB", mb(seen.get()), mb(size)),
+            };
+            v_flex()
+                .mt_2()
+                .gap_2()
+                .child(
+                    Progress::new("update-progress")
+                        .loading(size == 0)
+                        .value(100. * seen.get() as f32 / size.max(1) as f32),
+                )
+                .child(div().text_sm().child(text))
+                .into_any_element()
+        })
+}
+
+/// Installs `release` in the background and restarts into it; the release page is the fallback.
+fn update_now(release: &Release, window: &mut Window, cx: &mut App) {
+    let Release { version, url, size } = release.clone();
+    let (Some(_), Ok(file)) = (ASSET, download_path()) else {
+        cx.open_url(&url);
         return;
-    }
-    window.push_notification(
-        toast()
-            .title(format!("Updating to {version}…"))
-            .message("marker restarts when it's done"),
-        cx,
-    );
-    let (tag, url) = (version.to_string(), url.to_string());
-    let task = cx.background_executor().spawn(async move { install(&tag) });
+    };
+    let _ = std::fs::remove_file(&file); // an interrupted update's, or it would count as progress
+    window.push_notification(progress(&version, file, size), cx);
+    let task = cx
+        .background_executor()
+        .spawn(async move { install(&version) });
     window
         .spawn(cx, async move |cx| {
             let err = match task.await {

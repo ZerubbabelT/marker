@@ -306,14 +306,13 @@ impl Workspace {
         }
         if !cfg!(test) {
             let check = cx.background_executor().spawn(async {
-                update::available().and_then(|(version, url)| {
-                    update::is_newer(env!("CARGO_PKG_VERSION"), &version).then_some((version, url))
-                })
+                update::available()
+                    .filter(|r| update::is_newer(env!("CARGO_PKG_VERSION"), &r.version))
             });
             window
                 .spawn(cx, async move |cx| {
-                    if let Some((version, url)) = check.await {
-                        let _ = cx.update(|window, cx| update::show(&version, &url, window, cx));
+                    if let Some(release) = check.await {
+                        let _ = cx.update(|window, cx| update::show(release, window, cx));
                     }
                 })
                 .detach();
