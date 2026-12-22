@@ -18,7 +18,7 @@ use crate::{
     doc,
     editor::{
         edit::start_editing,
-        tab::{Tab, Tool, clipboard},
+        tab::{Align, Tab, Tool, clipboard},
     },
     files, server,
 };
@@ -54,6 +54,15 @@ actions!(
         PasteReplace,
         Duplicate,
         Delete,
+        SelectAll,
+        AlignLeft,
+        AlignCenterX,
+        AlignRight,
+        AlignTop,
+        AlignCenterY,
+        AlignBottom,
+        SpaceX,
+        SpaceY,
         Group,
         FrameSelection,
         Ungroup,
@@ -104,6 +113,15 @@ fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("ctrl-alt-g", FrameSelection, c),
         KeyBinding::new("ctrl-alt-k", CreateComponent, c),
         KeyBinding::new("ctrl-alt-b", DetachInstance, c),
+        KeyBinding::new("ctrl-a", SelectAll, c),
+        KeyBinding::new("alt-a", AlignLeft, c),
+        KeyBinding::new("alt-h", AlignCenterX, c),
+        KeyBinding::new("alt-d", AlignRight, c),
+        KeyBinding::new("alt-w", AlignTop, c),
+        KeyBinding::new("alt-v", AlignCenterY, c),
+        KeyBinding::new("alt-s", AlignBottom, c),
+        KeyBinding::new("alt-shift-h", SpaceX, c),
+        KeyBinding::new("alt-shift-v", SpaceY, c),
         KeyBinding::new("ctrl-g", Group, c),
         KeyBinding::new("ctrl-backspace", Ungroup, c),
         KeyBinding::new("ctrl-shift-r", PasteReplace, c),
@@ -470,14 +488,17 @@ impl Workspace {
         }
     }
 
+    fn align(&mut self, how: Align, cx: &mut Context<Self>) {
+        self.with_tab(cx, |tab, srv| tab.align(srv, how));
+    }
+
     fn nudge(&mut self, dx: f32, dy: f32, cx: &mut Context<Self>) {
         self.with_tab(cx, |tab, srv| {
             let Some(s) = tab.selection.clone() else {
                 return;
             };
             let st = crate::canvas::styles(&tab.doc, &s);
-            if !(tab.is_root(&s) || st.get("position").and_then(|v| v.as_str()) == Some("absolute"))
-            {
+            if !tab.is_free(&s) {
                 return;
             }
             let (k, d) = if dx != 0.0 { ("left", dx) } else { ("top", dy) };
@@ -548,6 +569,17 @@ impl Workspace {
             .on_action(
                 cx.listener(|ws, _: &Delete, _, cx| ws.with_tab(cx, |t, s| t.delete_selected(s))),
             )
+            .on_action(
+                cx.listener(|ws, _: &SelectAll, _, cx| ws.with_tab(cx, |t, _| t.select_all())),
+            )
+            .on_action(cx.listener(|ws, _: &AlignLeft, _, cx| ws.align(Align::Left, cx)))
+            .on_action(cx.listener(|ws, _: &AlignCenterX, _, cx| ws.align(Align::CenterX, cx)))
+            .on_action(cx.listener(|ws, _: &AlignRight, _, cx| ws.align(Align::Right, cx)))
+            .on_action(cx.listener(|ws, _: &AlignTop, _, cx| ws.align(Align::Top, cx)))
+            .on_action(cx.listener(|ws, _: &AlignCenterY, _, cx| ws.align(Align::CenterY, cx)))
+            .on_action(cx.listener(|ws, _: &AlignBottom, _, cx| ws.align(Align::Bottom, cx)))
+            .on_action(cx.listener(|ws, _: &SpaceX, _, cx| ws.align(Align::SpaceX, cx)))
+            .on_action(cx.listener(|ws, _: &SpaceY, _, cx| ws.align(Align::SpaceY, cx)))
             .on_action(cx.listener(|ws, _: &Group, _, cx| ws.with_tab(cx, |t, s| t.wrap(s, false))))
             .on_action(
                 cx.listener(|ws, _: &FrameSelection, _, cx| {
@@ -1333,6 +1365,38 @@ pub(crate) const ICONS: &[(&str, &[u8])] = &[
     (
         "icons/mk-chevron-down.svg",
         include_bytes!("../../assets/icons/mk-chevron-down.svg"),
+    ),
+    (
+        "icons/mk-align-bottom.svg",
+        include_bytes!("../../assets/icons/mk-align-bottom.svg"),
+    ),
+    (
+        "icons/mk-align-center-x.svg",
+        include_bytes!("../../assets/icons/mk-align-center-x.svg"),
+    ),
+    (
+        "icons/mk-align-center-y.svg",
+        include_bytes!("../../assets/icons/mk-align-center-y.svg"),
+    ),
+    (
+        "icons/mk-align-left.svg",
+        include_bytes!("../../assets/icons/mk-align-left.svg"),
+    ),
+    (
+        "icons/mk-align-right.svg",
+        include_bytes!("../../assets/icons/mk-align-right.svg"),
+    ),
+    (
+        "icons/mk-align-top.svg",
+        include_bytes!("../../assets/icons/mk-align-top.svg"),
+    ),
+    (
+        "icons/mk-space-x.svg",
+        include_bytes!("../../assets/icons/mk-space-x.svg"),
+    ),
+    (
+        "icons/mk-space-y.svg",
+        include_bytes!("../../assets/icons/mk-space-y.svg"),
     ),
     (
         "icons/mk-caret-down.svg",

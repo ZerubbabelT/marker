@@ -556,6 +556,7 @@ pub fn right_panel(
     } else if !tab.also.is_empty() {
         let n = tab.selected().len();
         section(format!("{n} layers selected"), None, cx)
+            .child(align_row(ws, cx))
             .child(div().text_color(cx.theme().muted_foreground).child(
                 "Shift+click adds or removes layers. Drag any of them to move them together.",
             ))
@@ -593,6 +594,44 @@ pub fn right_panel(
                 .overflow_y_scroll()
                 .child(body),
         )
+}
+
+/// Align and space buttons, for what's selected.
+fn align_row(ws: &Workspace, cx: &mut Cx) -> Div {
+    use crate::editor::tab::Align::*;
+    let n = ws.tab().map_or(0, |t| t.alignable().len());
+    let button = |how, name: &'static str, tip: &'static str| {
+        Button::new(name)
+            .ghost()
+            .xsmall()
+            .child(
+                gpui_kit::component::Icon::empty()
+                    .path(format!("icons/mk-{name}.svg"))
+                    .size(px(16.)),
+            )
+            .tooltip(tip)
+            .disabled(n == 0 || matches!(how, SpaceX | SpaceY) && n < 3)
+            .on_click(cx.listener(move |ws, _, _, cx| ws.align(how, cx)))
+    };
+    h_flex()
+        .h(px(24.))
+        .justify_between()
+        .rounded(px(7.))
+        .bg(gpui_kit::white().opacity(0.05))
+        .children([
+            button(Left, "align-left", "Align left  Alt A"),
+            button(CenterX, "align-center-x", "Align horizontal centers  Alt H"),
+            button(Right, "align-right", "Align right  Alt D"),
+            button(Top, "align-top", "Align top  Alt W"),
+            button(CenterY, "align-center-y", "Align vertical centers  Alt V"),
+            button(Bottom, "align-bottom", "Align bottom  Alt S"),
+        ])
+        .when(n > 1, |d| {
+            d.children([
+                button(SpaceX, "space-x", "Even horizontal gaps  Alt Shift H"),
+                button(SpaceY, "space-y", "Even vertical gaps  Alt Shift V"),
+            ])
+        })
 }
 
 /// With nothing selected: the page's canvas color, and connecting outside agents.
@@ -1002,6 +1041,7 @@ fn properties(
         ))
         .into_any_element();
     let layout = section("Layout", Some(actions), cx)
+        .when(absolute && !root, |d| d.child(align_row(ws, cx)))
         .child(pos_row)
         .child(size_row.child(turns));
 

@@ -36,6 +36,19 @@ pub fn size_mode(v: Option<&Value>) -> SizeMode {
     }
 }
 
+/// Line layers up on an edge or their middle, or even out the gaps between them.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Align {
+    Left,
+    CenterX,
+    Right,
+    Top,
+    CenterY,
+    Bottom,
+    SpaceX,
+    SpaceY,
+}
+
 pub enum Drag {
     Pan,
     /// Move artboards / absolute elements (several at once when multi-selected).
@@ -560,6 +573,102 @@ impl Tab {
 
     pub fn is_root(&self, id: &str) -> bool {
         canvas::parent_of(&self.doc, id).as_deref() == Some(self.page.as_str())
+    }
+
+    /// Placed by its own left / top, not by its parent's layout.
+    pub fn is_free(&self, id: &str) -> bool {
+        let st = canvas::styles(&self.doc, id);
+        self.is_root(id) || st.get("position").and_then(|v| v.as_str()) == Some("absolute")
+    }
+
+    /// Everything beside the selection in its frame, or every artboard. Not locked or hidden layers.
+    pub fn select_all(&mut self) {
+        let parent = self
+            .selection
+            .as_ref()
+            .and_then(|s| canvas::parent_of(&self.doc, s))
+            .unwrap_or(self.page.clone());
+        let all = doc::children(&self.doc, &parent)
+            .into_iter()
+            .filter(|c| self.layout.rect(c).is_some() && self.doc["nodes"][c]["isLocked"] != true)
+            .collect();
+        self.path_edit = None;
+        self.set_selected(all);
+    }
+
+    /// The selected layers `align` can move.
+    pub fn alignable(&self) -> Vec<String> {
+        let mut ids = self.top_selected();
+        ids.retain(|id| self.is_free(id));
+        ids
+    }
+
+    /// Several layers line up with each other; one lines up with the frame it's in.
+    pub fn align(&mut self, srv: &server::App, how: Align) {
+        self.ensure_layout();
+        let mut items: Vec<(String, Rect)> = self
+            .alignable()
+            .into_iter()
+            .filter_map(|id| Some((id.clone(), self.layout.rect(&id)?)))
+            .collect();
+        let frame = match items.as_slice() {
+            [] => None,
+            [(id, _)] => canvas::parent_of(&self.doc, id).and_then(|p| self.layout.rect(&p)),
+            all => all.iter().map(|i| i.1).reduce(|a, b| a.union(b)),
+        };
+        let Some(b) = frame else { return };
+        let mut moves: Vec<(String, &str, f32)> = vec![];
+        if matches!(how, Align::SpaceX | Align::SpaceY) {
+            if items.len() < 3 {
+                return;
+            }
+            let x = how == Align::SpaceX;
+            let span = |r: &Rect| {
+                if x {
+                    (r.min.x, r.width())
+                } else {
+                    (r.min.y, r.height())
+                }
+            };
+            items.sort_by(|a, b| span(&a.1).0.total_cmp(&span(&b.1).0));
+            let (start, len) = span(&b);
+            let used: f32 = items.iter().map(|i| span(&i.1).1).sum();
+            let gap = (len - used) / (items.len() - 1) as f32;
+            let mut at = start;
+            for (id, r) in items {
+                let (from, size) = span(&r);
+                moves.push((id, if x { "left" } else { "top" }, at - from));
+                at += size + gap;
+            }
+        } else {
+            for (id, r) in items {
+                let (key, by) = match how {
+                    Align::Left => ("left", b.min.x - r.min.x),
+                    Align::CenterX => ("left", b.center().x - r.center().x),
+                    Align::Right => ("left", b.max.x - r.max.x),
+                    Align::Top => ("top", b.min.y - r.min.y),
+                    Align::CenterY => ("top", b.center().y - r.center().y),
+                    _ => ("top", b.max.y - r.max.y),
+                };
+                moves.push((id, key, by));
+            }
+        }
+        let edits = moves
+            .into_iter()
+            .filter(|m| m.2.abs() > 0.01)
+            .map(|(id, key, by)| {
+                let st = canvas::styles(&self.doc, &id);
+                let at = st.get(key).and_then(canvas::num).unwrap_or_else(|| {
+                    // No position of its own yet: where it is in its frame now.
+                    let of = |id: &str| self.layout.rect(id).unwrap_or(Rect::ZERO).min;
+                    let d = of(&id) - canvas::parent_of(&self.doc, &id).map_or(Pos2::ZERO, |p| of(&p));
+                    if key == "left" { d.x } else { d.y }
+                });
+                json!({ "type": "add", "path": format!("/nodes/{id}/styles/{key}"), "value": (at + by).round() })
+            })
+            .collect();
+        self.last_commit = None; // each alignment is its own undo step
+        self.commit(srv, edits);
     }
 
     pub fn create(
