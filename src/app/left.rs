@@ -177,7 +177,7 @@ pub fn left_panel(
     let header = h_flex()
         .h(px(40.))
         .pl(px(14.))
-        .pr_3()
+        .pr(px(8.))
         .gap(px(13.))
         .border_b_1()
         .border_color(cx.theme().border)
@@ -199,7 +199,12 @@ pub fn left_panel(
             Button::new("hide-left")
                 .ghost()
                 .xsmall()
-                .icon(icon(Lucide::PanelLeft))
+                .size(px(28.))
+                .child(
+                    icon(Lucide::PanelLeft)
+                        .size(px(18.))
+                        .text_color(cx.theme().foreground.opacity(0.72)),
+                )
                 .tooltip("Hide sidebar")
                 .on_click(cx.listener(|ws, _, _, cx| {
                     ws.show_left = false;
@@ -956,7 +961,7 @@ pub fn tool_rail(ws: &mut Workspace, cx: &mut Context<Workspace>) -> impl IntoEl
             button(
                 "show-left".into(),
                 "icons/panel-left.svg",
-                (16., 16.),
+                (18., 18.),
                 false,
                 "Show sidebar",
             )
