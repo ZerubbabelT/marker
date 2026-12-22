@@ -207,7 +207,7 @@ pub struct Workspace {
     painter: Rc<paint::Images>,
     canvas: CanvasState,
     canvas_focus: FocusHandle,
-    /// Focused when nothing else is, so app-wide shortcuts (Ctrl +/-) always have somewhere to land.
+    /// Focused on the dashboard when nothing else is, so app-wide shortcuts (Ctrl +/-) have somewhere to land.
     root_focus: FocusHandle,
     /// Text fields by key, with the value each last committed (Enter or leaving the field).
     fields: HashMap<String, Entity<InputState>>,
@@ -1035,8 +1035,13 @@ impl Render for Workspace {
                 )
                 .into_any_element()
         };
-        if window.focused(cx).is_none() {
-            window.focus(&self.root_focus, cx);
+        // With a file open the canvas takes the keys, so its shortcuts work without clicking it first.
+        if window.focused(cx).is_none() || self.root_focus.is_focused(window) {
+            let to = match self.active {
+                Some(_) => &self.canvas_focus,
+                None => &self.root_focus,
+            };
+            window.focus(to, cx);
         }
         v_flex()
             .size_full()
