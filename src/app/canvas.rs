@@ -457,13 +457,7 @@ impl Workspace {
                         }
                         .or_else(|| {
                             target.and_then(|id| {
-                                let movable = |n: &str| {
-                                    tab.is_root(n)
-                                        || canvas::styles(&tab.doc, n)
-                                            .get("position")
-                                            .and_then(|v| v.as_str())
-                                            == Some("absolute")
-                                };
+                                let movable = |n: &str| tab.is_free(n);
                                 if movable(&id) {
                                     let group = if tab.is_selected(&id) {
                                         tab.selected()

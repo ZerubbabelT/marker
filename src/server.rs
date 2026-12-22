@@ -1,5 +1,9 @@
 //! Sync + MCP server. Runs inside the desktop app.
-use crate::{doc, mcp};
+use crate::{
+    doc,
+    files::{self, path},
+    mcp,
+};
 use axum::{
     Router,
     extract::{Path, Request, State, WebSocketUpgrade, ws::Message},
@@ -48,6 +52,10 @@ pub type Wake = Arc<dyn Fn() + Send + Sync>;
 
 struct Room {
     doc: Value,
+    /// Why the file can't be opened (damaged, or in the trash). Its doc is for show, and edits are refused.
+    problem: Option<String>,
+    /// Why the last save failed; the edits are only in memory.
+    unsaved: Option<String>,
     tx: broadcast::Sender<(u64, String)>,
     next_client: u64,
     /// What the desktop app has selected (MCP get_selection).
@@ -63,11 +71,20 @@ pub struct App {
 impl App {
     fn with_room<R>(&self, file_id: &str, f: impl FnOnce(&mut Room) -> R) -> R {
         let mut rooms = self.rooms.lock().unwrap();
-        let room = rooms.entry(file_id.to_string()).or_insert_with(|| Room {
-            doc: load(file_id),
-            tx: broadcast::channel(1024).0,
-            next_client: 1,
-            selection: vec![],
+        // Look again: it may have been restored since.
+        if rooms.get(file_id).is_some_and(|r| r.problem.is_some()) {
+            rooms.remove(file_id);
+        }
+        let room = rooms.entry(file_id.to_string()).or_insert_with(|| {
+            let (doc, problem) = files::load(file_id);
+            Room {
+                doc,
+                problem,
+                unsaved: None,
+                tx: broadcast::channel(1024).0,
+                next_client: 1,
+                selection: vec![],
+            }
         });
         f(room)
     }
@@ -95,13 +112,16 @@ impl App {
     /// Apply edits on the server (the authority), persist, and broadcast to everyone except `from`.
     pub fn apply(&self, file_id: &str, from: u64, edits: &[Value]) -> usize {
         self.with_room(file_id, |room| {
+            if room.problem.is_some() {
+                return 0;
+            }
             let applied: Vec<Value> = edits
                 .iter()
                 .filter(|e| doc::apply_edit(&mut room.doc, e))
                 .cloned()
                 .collect();
             if !applied.is_empty() {
-                save(file_id, &room.doc);
+                room.unsaved = files::save(file_id, &room.doc).err();
                 let msg = json!({ T: FILE_EDIT_BATCH, "fileId": file_id, "edits": applied });
                 let _ = room.tx.send((from, msg.to_string()));
             }
@@ -126,6 +146,43 @@ impl App {
     pub fn doc(&self, file_id: &str) -> Value {
         self.with_room(file_id, |r| r.doc.clone())
     }
+
+    /// Why the file can't be opened or edited, if it can't.
+    pub fn problem(&self, file_id: &str) -> Option<String> {
+        self.with_room(file_id, |r| r.problem.clone())
+    }
+
+    /// A file whose last save failed: its name and why.
+    pub fn unsaved(&self) -> Option<(String, String)> {
+        let rooms = self.rooms.lock().unwrap();
+        rooms.values().find_map(|r| {
+            let name = r.doc["name"].as_str().unwrap_or("Untitled");
+            Some((name.to_string(), r.unsaved.clone()?))
+        })
+    }
+
+    pub fn retry_saves(&self) {
+        for (id, r) in self.rooms.lock().unwrap().iter_mut() {
+            if r.unsaved.is_some() {
+                r.unsaved = files::save(id, &r.doc).err();
+            }
+        }
+    }
+
+    /// Moves the file to the trash. Not while it's shared: its page would stay online with nothing to stop it.
+    pub fn delete_file(&self, file_id: &str) -> Result<(), String> {
+        if hosted(file_id) {
+            return Err("This file has a public link. Open it and stop sharing first".into());
+        }
+        let mut rooms = self.rooms.lock().unwrap();
+        // Take edits that couldn't be saved along, or keep the file.
+        if let Some(r) = rooms.get(file_id).filter(|r| r.unsaved.is_some()) {
+            files::save(file_id, &r.doc)?;
+        }
+        files::trash(file_id)?;
+        rooms.remove(file_id);
+        Ok(())
+    }
 }
 
 /// File ids saved on disk, newest first.
@@ -146,11 +203,13 @@ pub fn list_files() -> Vec<String> {
 /// How long ago a file was last saved (`created` = false) or first written, worded like
 /// Dashboard times: "just now", "3 hours ago".
 pub fn ago(file_id: &str, created: bool) -> String {
-    let secs = std::fs::metadata(path(file_id))
+    std::fs::metadata(path(file_id))
         .and_then(|m| if created { m.created() } else { m.modified() })
-        .ok()
-        .and_then(|t| t.elapsed().ok())
-        .map_or(0, |d| d.as_secs());
+        .map_or("just now".into(), since)
+}
+
+pub fn since(t: std::time::SystemTime) -> String {
+    let secs = t.elapsed().map_or(0, |d| d.as_secs());
     let (n, unit) = match secs {
         0..60 => return "just now".into(),
         60..3600 => (secs / 60, "minute"),
@@ -217,11 +276,17 @@ pub fn asset_path(url: &str) -> Option<PathBuf> {
 /// stops the sweep, so nothing is deleted on a partial picture.
 pub fn sweep_unused() -> usize {
     let dir = data_dir();
-    let Ok(entries) = std::fs::read_dir(&dir) else {
-        return 0;
-    };
     let (mut ids, mut used) = (HashSet::new(), HashSet::new());
-    for e in entries.flatten() {
+    // The trash and backups too: a file restored from either still needs its images.
+    let mut entries = vec![];
+    for d in [dir.clone(), dir.join("trash"), dir.join("backups")] {
+        match std::fs::read_dir(d) {
+            Ok(files) => entries.extend(files.flatten()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return 0,
+        }
+    }
+    for e in entries {
         let name = e.file_name();
         let Some(id) = name.to_str().and_then(|n| n.strip_suffix(".json")) else {
             continue;
@@ -282,26 +347,6 @@ pub fn sweep_unused() -> usize {
         }
     }
     removed
-}
-
-fn path(file_id: &str) -> PathBuf {
-    data_dir().join(format!("{file_id}.json"))
-}
-
-fn load(file_id: &str) -> Value {
-    std::fs::read(path(file_id))
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or_else(|| doc::new_file(file_id))
-}
-
-// ponytail: rewrites the whole file on every edit; debounce/append-log if files get large.
-fn save(file_id: &str, doc: &Value) {
-    let _ = std::fs::create_dir_all(data_dir());
-    let tmp = path(file_id).with_extension("json.tmp");
-    if std::fs::write(&tmp, doc.to_string()).is_ok() {
-        let _ = std::fs::rename(tmp, path(file_id));
-    }
 }
 
 async fn sync(
@@ -500,7 +545,8 @@ pub fn public_link(file_id: &str) -> Option<String> {
 /// Blocks on the network.
 pub fn collect_comments(app: &App, file_id: &str) -> Result<usize, String> {
     let _one = HOSTING.lock().unwrap();
-    if !may_have_comments(file_id) {
+    // A deleted or damaged file can't take them: leave them on the Worker until it's back.
+    if !may_have_comments(file_id) || app.problem(file_id).is_some() {
         return Ok(0);
     }
     let host = crate::host::host()?;
@@ -548,7 +594,10 @@ fn collect(
                 continue;
             };
             // From client 0, so the open tab gets it too.
-            new += app.apply(file_id, 0, &[edit]);
+            if app.apply(file_id, 0, &[edit]) == 0 {
+                continue; // deleted meanwhile: it stays on the Worker
+            }
+            new += 1;
             seen.push_str(id);
             seen.push('\n');
         }
@@ -871,6 +920,8 @@ mod tests {
             "a.json",
             r#"{"n":{"styles":{"backgroundImage":"url(/assets/a/11.png)","x":"url(/assets/gone/22.png)"}}}"#,
         );
+        put("trash/t.json", r#"{"x":"url(/assets/t/66.png)"}"#);
+        put("assets/t/66.png", "used by a file in the trash");
         put("assets/a/11.png", "used");
         put("assets/a/33.png", "removed layer");
         put("assets/gone/22.png", "pasted into a");
@@ -887,6 +938,7 @@ mod tests {
             "assets/a/33.png",
             "assets/gone/22.png",
             "assets/gone/44.png",
+            "assets/t/66.png",
         ] {
             let f = std::fs::File::options()
                 .write(true)
@@ -899,6 +951,7 @@ mod tests {
             "assets/a/11.png",
             "assets/a/55.png",
             "assets/gone/22.png",
+            "assets/t/66.png",
             "shares/a.txt",
         ] {
             assert!(d.join(kept).exists(), "{kept}");

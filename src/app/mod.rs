@@ -5,6 +5,7 @@ mod canvas;
 mod comments;
 mod connect;
 pub mod cursor;
+mod dashboard;
 mod left;
 mod paint;
 mod props;
@@ -17,9 +18,9 @@ use crate::{
     doc,
     editor::{
         edit::start_editing,
-        tab::{Tab, Tool, clipboard},
+        tab::{Align, Tab, Tool, clipboard},
     },
-    server,
+    files, server,
 };
 use canvas::CanvasState;
 use gpui_kit::component::{
@@ -33,9 +34,9 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     App, AppContext as _, ClipboardItem, Context, Entity, ExternalPaths, FocusHandle, Hsla,
-    InteractiveElement, IntoElement, KeyBinding, ParentElement, Render, ScrollEvent, ScrollHandle,
-    SharedString, StatefulInteractiveElement, Styled, Subscription, Window, WindowBounds,
-    WindowOptions, actions, div, point, prelude::FluentBuilder, px, size,
+    InteractiveElement, IntoElement, KeyBinding, ParentElement, Render, ScrollHandle, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Window, WindowBounds, WindowOptions, actions,
+    div, prelude::FluentBuilder, px, size,
 };
 use serde_json::{Value, json};
 use std::{collections::HashMap, rc::Rc, sync::Arc};
@@ -53,6 +54,15 @@ actions!(
         PasteReplace,
         Duplicate,
         Delete,
+        SelectAll,
+        AlignLeft,
+        AlignCenterX,
+        AlignRight,
+        AlignTop,
+        AlignCenterY,
+        AlignBottom,
+        SpaceX,
+        SpaceY,
         Group,
         FrameSelection,
         Ungroup,
@@ -103,6 +113,15 @@ fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("ctrl-alt-g", FrameSelection, c),
         KeyBinding::new("ctrl-alt-k", CreateComponent, c),
         KeyBinding::new("ctrl-alt-b", DetachInstance, c),
+        KeyBinding::new("ctrl-a", SelectAll, c),
+        KeyBinding::new("alt-a", AlignLeft, c),
+        KeyBinding::new("alt-h", AlignCenterX, c),
+        KeyBinding::new("alt-d", AlignRight, c),
+        KeyBinding::new("alt-w", AlignTop, c),
+        KeyBinding::new("alt-v", AlignCenterY, c),
+        KeyBinding::new("alt-s", AlignBottom, c),
+        KeyBinding::new("alt-shift-h", SpaceX, c),
+        KeyBinding::new("alt-shift-v", SpaceY, c),
         KeyBinding::new("ctrl-g", Group, c),
         KeyBinding::new("ctrl-backspace", Ungroup, c),
         KeyBinding::new("ctrl-shift-r", PasteReplace, c),
@@ -170,6 +189,11 @@ pub struct Workspace {
     show_left: bool,
     side: Side,
     files: Vec<String>,
+    has_trash: bool,
+    /// The file whose name is being typed on the dashboard.
+    renaming_file: Option<String>,
+    /// A save failed and is being retried.
+    save_failed: bool,
     /// The dashboard shows files as rows instead of cards.
     dash_list: bool,
     dash_scroll: ScrollHandle,
@@ -183,7 +207,7 @@ pub struct Workspace {
     painter: Rc<paint::Images>,
     canvas: CanvasState,
     canvas_focus: FocusHandle,
-    /// Focused when nothing else is, so app-wide shortcuts (Ctrl +/-) always have somewhere to land.
+    /// Focused on the dashboard when nothing else is, so app-wide shortcuts (Ctrl +/-) have somewhere to land.
     root_focus: FocusHandle,
     /// Text fields by key, with the value each last committed (Enter or leaving the field).
     fields: HashMap<String, Entity<InputState>>,
@@ -247,6 +271,9 @@ impl Workspace {
             show_left: true,
             side: Side::Layers,
             files: server::list_files(),
+            has_trash: !files::trashed().is_empty(),
+            renaming_file: None,
+            save_failed: false,
             dash_list: false,
             dash_scroll: ScrollHandle::new(),
             dash_glide: None,
@@ -270,22 +297,22 @@ impl Workspace {
             _subs: vec![],
         };
         // MARKER_OPEN=<file id> picks the file to start on (side-by-side comparisons); else the first file.
-        let start = std::env::var("MARKER_OPEN")
-            .ok()
-            .or_else(|| server::list_files().first().cloned());
+        let start = std::env::var("MARKER_OPEN").ok().or_else(|| {
+            let ok = |f: &String| ws.server.problem(f).is_none();
+            server::list_files().into_iter().find(ok)
+        });
         if let Some(file) = start {
             ws.open(&file);
         }
         if !cfg!(test) {
             let check = cx.background_executor().spawn(async {
-                update::available().and_then(|(version, url)| {
-                    update::is_newer(env!("CARGO_PKG_VERSION"), &version).then_some((version, url))
-                })
+                update::available()
+                    .filter(|r| update::is_newer(env!("CARGO_PKG_VERSION"), &r.version))
             });
             window
                 .spawn(cx, async move |cx| {
-                    if let Some((version, url)) = check.await {
-                        let _ = cx.update(|window, cx| update::show(&version, &url, window, cx));
+                    if let Some(release) = check.await {
+                        let _ = cx.update(|window, cx| update::show(release, window, cx));
                     }
                 })
                 .detach();
@@ -306,25 +333,18 @@ impl Workspace {
             self.active = Some(i);
             return;
         }
+        // The dashboard says what's wrong with it.
+        if self.server.problem(file).is_some() {
+            return;
+        }
         self.tabs
             .push(Tab::open(&self.server, &self.rt, self.wake.clone(), file));
         self.active = Some(self.tabs.len() - 1);
     }
 
+    /// Nothing is saved until the first edit, so a file you only opened leaves no trace.
     fn new_file(&mut self) {
-        let ms = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_millis();
-        self.open(&format!("file-{ms:x}"));
-        let srv = self.server.clone();
-        let tab = self.tabs.last_mut().unwrap();
-        tab.commit(
-            &srv,
-            vec![json!({ "type": "add", "path": "/name", "value": "Untitled" })],
-        );
-        tab.undo.clear();
-        self.files = server::list_files();
+        self.open(&files::new_id());
     }
 
     fn close(&mut self, i: usize) {
@@ -467,14 +487,17 @@ impl Workspace {
         }
     }
 
+    fn align(&mut self, how: Align, cx: &mut Context<Self>) {
+        self.with_tab(cx, |tab, srv| tab.align(srv, how));
+    }
+
     fn nudge(&mut self, dx: f32, dy: f32, cx: &mut Context<Self>) {
         self.with_tab(cx, |tab, srv| {
             let Some(s) = tab.selection.clone() else {
                 return;
             };
             let st = crate::canvas::styles(&tab.doc, &s);
-            if !(tab.is_root(&s) || st.get("position").and_then(|v| v.as_str()) == Some("absolute"))
-            {
+            if !tab.is_free(&s) {
                 return;
             }
             let (k, d) = if dx != 0.0 { ("left", dx) } else { ("top", dy) };
@@ -545,6 +568,17 @@ impl Workspace {
             .on_action(
                 cx.listener(|ws, _: &Delete, _, cx| ws.with_tab(cx, |t, s| t.delete_selected(s))),
             )
+            .on_action(
+                cx.listener(|ws, _: &SelectAll, _, cx| ws.with_tab(cx, |t, _| t.select_all())),
+            )
+            .on_action(cx.listener(|ws, _: &AlignLeft, _, cx| ws.align(Align::Left, cx)))
+            .on_action(cx.listener(|ws, _: &AlignCenterX, _, cx| ws.align(Align::CenterX, cx)))
+            .on_action(cx.listener(|ws, _: &AlignRight, _, cx| ws.align(Align::Right, cx)))
+            .on_action(cx.listener(|ws, _: &AlignTop, _, cx| ws.align(Align::Top, cx)))
+            .on_action(cx.listener(|ws, _: &AlignCenterY, _, cx| ws.align(Align::CenterY, cx)))
+            .on_action(cx.listener(|ws, _: &AlignBottom, _, cx| ws.align(Align::Bottom, cx)))
+            .on_action(cx.listener(|ws, _: &SpaceX, _, cx| ws.align(Align::SpaceX, cx)))
+            .on_action(cx.listener(|ws, _: &SpaceY, _, cx| ws.align(Align::SpaceY, cx)))
             .on_action(cx.listener(|ws, _: &Group, _, cx| ws.with_tab(cx, |t, s| t.wrap(s, false))))
             .on_action(
                 cx.listener(|ws, _: &FrameSelection, _, cx| {
@@ -701,8 +735,7 @@ impl Workspace {
                         PopupMenuItem::new("Dashboard").on_click(window.listener_for(
                             &entity,
                             |ws, _, _, cx| {
-                                ws.active = None;
-                                ws.files = server::list_files();
+                                ws.show_dashboard();
                                 cx.notify()
                             },
                         )),
@@ -729,8 +762,7 @@ impl Workspace {
                     cx,
                 )
                 .on_click(cx.listener(|ws, _, _, cx| {
-                    ws.active = None;
-                    ws.files = server::list_files();
+                    ws.show_dashboard();
                     cx.notify();
                 })),
             )
@@ -799,262 +831,6 @@ impl Workspace {
                 })),
         )
     }
-
-    /// Mouse wheels move in notches, so glide to where they point; touchpads are already smooth.
-    fn dashboard_wheel(&mut self, e: &ScrollEvent, window: &Window, cx: &mut Context<Self>) {
-        let at = self.dash_scroll.offset();
-        let by = f32::from(e.delta.pixel_delta(window.line_height()).y);
-        let now = std::time::Instant::now();
-        let (from, last) = self.dash_glide.unwrap_or((at.y.into(), now));
-        if e.delta.precise() || cx.reduce_motion() {
-            self.dash_glide = None;
-            self.dash_scroll.set_offset(point(at.x, at.y + px(by)));
-        } else {
-            self.dash_glide = Some((from + by, last));
-        }
-        cx.notify();
-    }
-
-    fn dashboard(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
-        if let Some((to, last)) = self.dash_glide {
-            let now = std::time::Instant::now();
-            let at = self.dash_scroll.offset();
-            // Every step, as switching to rows mid-glide moves the end.
-            let end = -f32::from(self.dash_scroll.max_offset().y);
-            let to = to.clamp(end.min(0.), 0.);
-            let y = glide(at.y.into(), to, (now - last).as_secs_f32());
-            self.dash_scroll.set_offset(point(at.x, px(y)));
-            self.dash_glide = (y != to).then_some((to, now));
-            if y != to {
-                window.request_animation_frame();
-            }
-        }
-        let files = self.files.clone();
-        let current = self.active.map(|i| self.tabs[i].file.clone());
-        let list = self.dash_list;
-        let dim = gpui_kit::white().opacity(0.65);
-        let mut grid = if list {
-            // The list header: the rows' columns in 65% white.
-            v_flex().child(
-                h_flex()
-                    .h(px(32.))
-                    .my(px(10.))
-                    .px(px(8.))
-                    .text_color(dim)
-                    .child(div().w(px(352.)).child("Name"))
-                    .child(div().w(px(180.)).child("Edited"))
-                    .child(div().child("Created")),
-            )
-        } else {
-            h_flex().flex_wrap().gap(px(24.))
-        };
-        for f in files {
-            let d = self.server.doc(&f);
-            let name = d["name"].as_str().unwrap_or(&f).to_string();
-            let painter = self.painter.clone();
-            let preview = gpui_kit::canvas(
-                |_, _, _| {},
-                move |bounds, _, window, cx| {
-                    let r = paint::rect(bounds);
-                    let page = d["pages"][0]["id"].as_str().unwrap_or("").to_string();
-                    let layout = crate::canvas::layout_page(&d, &page);
-                    let cam = crate::editor::fit(&layout, r, 12.0);
-                    let p = crate::draw::Painter::new(r);
-                    crate::canvas::paint(
-                        &p,
-                        &d,
-                        &layout,
-                        crate::canvas::Cam {
-                            origin: r.min.to_vec2() + cam.origin,
-                            zoom: cam.zoom,
-                        },
-                        None,
-                    );
-                    painter.paint(p.take(), window, cx);
-                },
-            )
-            .size_full();
-            let file = f.clone();
-            let open = current.as_deref() == Some(f.as_str());
-            if list {
-                // A list row: 79 px, a 96×63 thumbnail, then name, edited and created.
-                grid = grid.child(
-                    h_flex()
-                        .id(SharedString::from(format!("file-{f}")))
-                        .h(px(79.))
-                        .px(px(8.))
-                        .rounded(px(7.5))
-                        .cursor_pointer()
-                        .when(open, |s| s.bg(gpui_kit::white().opacity(0.05)))
-                        .hover(|s| s.bg(gpui_kit::white().opacity(0.05)))
-                        .on_click(cx.listener(move |ws, _, _, cx| {
-                            ws.open(&file);
-                            cx.notify();
-                        }))
-                        .child(
-                            div()
-                                .w(px(96.))
-                                .h(px(63.))
-                                .flex_none()
-                                .rounded(px(4.))
-                                .overflow_hidden()
-                                .bg(gpui_kit::rgb(0x282828))
-                                .child(preview),
-                        )
-                        .child(div().w(px(256.)).pl(px(16.)).truncate().child(name))
-                        .child(
-                            div()
-                                .w(px(180.))
-                                .text_color(dim)
-                                .child(crate::server::ago(&f, false)),
-                        )
-                        .child(div().text_color(dim).child(crate::server::ago(&f, true))),
-                );
-                continue;
-            }
-            // A card: 333×275, 10 px radius, title and "Edited …" at 12 px, preview inset 4 px.
-            grid = grid.child(
-                v_flex()
-                    .id(SharedString::from(format!("file-{f}")))
-                    .w(px(333.))
-                    .h(px(275.))
-                    .rounded(px(10.))
-                    .border_1()
-                    .when(open, |s| {
-                        s.bg(gpui_kit::rgb(0x262e3b)).border_color(cx.theme().ring)
-                    })
-                    .when(!open, |s| {
-                        s.bg(gpui_kit::rgb(0x2a2a2a))
-                            .border_color(gpui_kit::white().opacity(0.05))
-                            .hover(|s| s.border_color(gpui_kit::white().opacity(0.13)))
-                    })
-                    .overflow_hidden()
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |ws, _, _, cx| {
-                        ws.open(&file);
-                        cx.notify();
-                    }))
-                    .child(
-                        v_flex()
-                            .h(px(57.))
-                            .px(px(11.))
-                            .pt(px(11.))
-                            .gap(px(2.))
-                            .child(div().text_color(gpui_kit::white().opacity(0.9)).child(name))
-                            .child(
-                                div()
-                                    .text_color(gpui_kit::white().opacity(0.575))
-                                    .child(format!("Edited {}", crate::server::ago(&f, false))),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .mx(px(3.))
-                            .mb(px(3.))
-                            .rounded(px(4.))
-                            .bg(gpui_kit::rgb(0x282828))
-                            .overflow_hidden()
-                            .child(preview),
-                    ),
-            );
-        }
-        v_flex()
-            .size_full()
-            .bg(gpui_kit::rgb(0x222222))
-            .on_scroll(cx.listener(|ws, e, window, cx| ws.dashboard_wheel(e, window, cx)))
-            .px(px(80.))
-            .pt(px(20.))
-            .child(
-                h_flex()
-                    .h(px(57.))
-                    .gap(px(10.))
-                    .child(
-                        div()
-                            .flex_1()
-                            .text_size(px(24.))
-                            .font_weight(gpui_kit::FontWeight::MEDIUM)
-                            .child("Recents"),
-                    )
-                    .child(
-                        h_flex()
-                            .id("dash-new")
-                            .h(px(28.))
-                            .pl(px(8.))
-                            .pr(px(12.))
-                            .gap(px(6.))
-                            .rounded(px(7.5))
-                            .bg(gpui_kit::rgb(0xf2f2f2))
-                            .hover(|s| s.bg(gpui_kit::white()))
-                            .text_color(gpui_kit::rgb(0x373737))
-                            .font_weight(gpui_kit::FontWeight::MEDIUM)
-                            .cursor_pointer()
-                            .child(
-                                gpui_kit::component::Icon::empty()
-                                    .path("icons/plus.svg")
-                                    .size(px(10.)),
-                            )
-                            .child("New file")
-                            .on_click(cx.listener(|ws, _, _, cx| {
-                                ws.new_file();
-                                cx.notify();
-                            })),
-                    )
-                    .child(view_toggle(list, cx)),
-            )
-            .child(
-                div()
-                    .id("files")
-                    .flex_1()
-                    .pt(px(31.))
-                    // Not `overflow_y_scroll`: that jumps a whole notch. `dashboard_wheel` moves it.
-                    .overflow_hidden()
-                    .track_scroll(&self.dash_scroll)
-                    .child(grid),
-            )
-    }
-}
-
-/// The grid / list switch: a 56×28 white-5% track, the active 26 px button raised.
-fn view_toggle(list: bool, cx: &mut Context<Workspace>) -> gpui_kit::Div {
-    let button = |id: &'static str, path: &'static str, on: bool, to_list: bool| {
-        div()
-            .id(id)
-            .size(px(26.))
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(px(7.5))
-            .cursor_pointer()
-            .text_color(gpui_kit::white().opacity(if on { 0.9 } else { 0.575 }))
-            .when(on, |d| {
-                d.bg(gpui_kit::white().opacity(0.05)).shadow(vec![
-                    gpui_kit::BoxShadow::new(px(0.), px(0.), gpui_kit::white().opacity(0.133))
-                        .blur_radius(px(0.5))
-                        .spread_radius(px(0.5)),
-                    gpui_kit::BoxShadow::new(px(0.), px(0.), gpui_kit::black().opacity(0.667))
-                        .blur_radius(px(1.5))
-                        .spread_radius(px(-1.)),
-                ])
-            })
-            .child(gpui_kit::component::Icon::empty().path(path).size(px(15.)))
-            .on_click(cx.listener(move |ws, _, _, cx| {
-                ws.dash_list = to_list;
-                cx.notify();
-            }))
-    };
-    h_flex()
-        .w(px(56.))
-        .h(px(28.))
-        .px_px()
-        .rounded(px(8.5))
-        .bg(gpui_kit::white().opacity(0.05))
-        .child(button("view-grid", "icons/mk-grid.svg", !list, false))
-        .child(button("view-list", "icons/mk-list.svg", list, true))
 }
 
 /// A file tab in the title bar, 28 px, 8 px padding, a 16 px icon, 12 px medium label.
@@ -1228,6 +1004,10 @@ impl Render for Workspace {
                 }
             }
         }
+        self.watch_saves(window, cx);
+        if self.active.is_some() {
+            self.finish_rename(cx);
+        }
         let body = if self.active.is_none() {
             self.dashboard(window, cx).into_any_element()
         } else {
@@ -1255,8 +1035,13 @@ impl Render for Workspace {
                 )
                 .into_any_element()
         };
-        if window.focused(cx).is_none() {
-            window.focus(&self.root_focus, cx);
+        // With a file open the canvas takes the keys, so its shortcuts work without clicking it first.
+        if window.focused(cx).is_none() || self.root_focus.is_focused(window) {
+            let to = match self.active {
+                Some(_) => &self.canvas_focus,
+                None => &self.root_focus,
+            };
+            window.focus(to, cx);
         }
         v_flex()
             .size_full()
@@ -1308,13 +1093,6 @@ impl Render for Workspace {
             )
             .child(div().flex_1().min_h_0().child(body))
     }
-}
-
-/// The next step from `at` towards `to` after `dt` seconds: fast at first, then easing in, the same at any
-/// frame rate. Lands exactly on `to`.
-fn glide(at: f32, to: f32, dt: f32) -> f32 {
-    let next = to + (at - to) * (-dt / 0.07).exp();
-    if (next - to).abs() < 0.5 { to } else { next }
 }
 
 /// Bytes of a PNG/JPG named by pasted text: a path, or a file:// URI.
@@ -1594,6 +1372,38 @@ pub(crate) const ICONS: &[(&str, &[u8])] = &[
     (
         "icons/mk-chevron-down.svg",
         include_bytes!("../../assets/icons/mk-chevron-down.svg"),
+    ),
+    (
+        "icons/mk-align-bottom.svg",
+        include_bytes!("../../assets/icons/mk-align-bottom.svg"),
+    ),
+    (
+        "icons/mk-align-center-x.svg",
+        include_bytes!("../../assets/icons/mk-align-center-x.svg"),
+    ),
+    (
+        "icons/mk-align-center-y.svg",
+        include_bytes!("../../assets/icons/mk-align-center-y.svg"),
+    ),
+    (
+        "icons/mk-align-left.svg",
+        include_bytes!("../../assets/icons/mk-align-left.svg"),
+    ),
+    (
+        "icons/mk-align-right.svg",
+        include_bytes!("../../assets/icons/mk-align-right.svg"),
+    ),
+    (
+        "icons/mk-align-top.svg",
+        include_bytes!("../../assets/icons/mk-align-top.svg"),
+    ),
+    (
+        "icons/mk-space-x.svg",
+        include_bytes!("../../assets/icons/mk-space-x.svg"),
+    ),
+    (
+        "icons/mk-space-y.svg",
+        include_bytes!("../../assets/icons/mk-space-y.svg"),
     ),
     (
         "icons/mk-caret-down.svg",

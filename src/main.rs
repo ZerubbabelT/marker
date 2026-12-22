@@ -4,6 +4,7 @@ mod canvas;
 mod doc;
 mod draw;
 mod editor;
+mod files;
 mod geom;
 mod host;
 mod html;
