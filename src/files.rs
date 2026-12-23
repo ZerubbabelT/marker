@@ -146,11 +146,7 @@ pub fn trashed() -> Vec<(String, String, SystemTime)> {
 
 /// An id for a new file. Nothing is on disk until its first edit.
 pub fn new_id() -> String {
-    let ms = SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_millis();
-    format!("file-{ms:x}")
+    format!("file-{:x}", crate::server::now_ms())
 }
 
 /// Saves `doc` as a new file named "… copy", without its comments: those are about the original.

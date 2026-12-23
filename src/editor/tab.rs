@@ -156,9 +156,8 @@ pub struct Tab {
     pub pages_open: bool,
     pub cursors: HashMap<String, Pos2>,
     pub next_id: u64,
-    /// When the last undo step was pushed by `commit` and the paths it edited, so rapid repeats
-    /// of the same edit (color-picker drags, slider scrubs, typing) fold into that one step.
-    pub last_commit: Option<(Instant, Vec<String>)>,
+    /// What the undo step on top may still take in.
+    pub last_commit: Option<Last>,
     /// Artboards an agent (MCP or the built-in chat) edited, and when it last did; drawn as "working".
     pub working: HashMap<String, Instant>,
 }
@@ -190,6 +189,19 @@ fn artboard_of(doc: &Value, id: &str) -> Option<String> {
 
 /// How soon a repeat of the same edit must follow to join the previous undo step.
 const COALESCE: Duration = Duration::from_secs(1);
+
+/// How soon an agent's next edit must follow to join its undo step. MCP doesn't say when a request ends,
+/// so a pause this long counts as the end.
+const AGENT_PAUSE_MS: u64 = 10_000;
+
+/// The undo step on top, if later edits can still join it.
+pub enum Last {
+    /// Pushed by `commit`: when, and the paths it edited. Rapid repeats of the same edit
+    /// (color-picker drags, slider scrubs, typing) fold into it.
+    Mine(Instant, Vec<String>),
+    /// An MCP agent's: when its latest edit reached the server, in Unix ms.
+    Agent(u64),
+}
 
 fn edit_paths(edits: &[Value]) -> Vec<String> {
     edits
@@ -323,8 +335,16 @@ impl Tab {
             };
             match m[server::T].as_u64() {
                 Some(server::FILE_EDIT_BATCH) => {
+                    let mut inverse = vec![];
                     for e in m["edits"].as_array().into_iter().flatten() {
+                        if from == 0 {
+                            inverse.push(doc::invert(&self.doc, e));
+                        }
                         doc::apply_edit(&mut self.doc, e);
+                    }
+                    if !inverse.is_empty() {
+                        inverse.reverse();
+                        self.push_agent_step(inverse, m["at"].as_u64().unwrap_or(0));
                     }
                     if let (true, Some((_, turn))) =
                         (from == crate::agent::CLIENT, &mut self.agent_turn)
@@ -357,6 +377,20 @@ impl Tab {
                 _ => {}
             }
         }
+    }
+
+    /// An MCP agent's edits: they join the step on top while it's still at it. `at` is when they were made;
+    /// a hidden window picks them up much later, all at once.
+    fn push_agent_step(&mut self, mut inverse: Vec<Value>, at: u64) {
+        match (&self.last_commit, self.undo.last_mut()) {
+            (Some(Last::Agent(prev)), Some(step)) if at.saturating_sub(*prev) < AGENT_PAUSE_MS => {
+                inverse.append(step); // newest first
+                *step = inverse;
+            }
+            _ => self.undo.push(inverse),
+        }
+        self.redo.clear();
+        self.last_commit = Some(Last::Agent(at));
     }
 
     pub fn changed(&mut self) {
@@ -419,13 +453,13 @@ impl Tab {
         let inv = self.run(srv, base, &edits);
         // The same paths again within a second: the step on top already restores what they held
         // before the first edit (inverses are snapshots of each path), so keep it as is.
-        let repeat = matches!((&self.last_commit, &paths), (Some((at, prev)), Some(p))
+        let repeat = matches!((&self.last_commit, &paths), (Some(Last::Mine(at, prev)), Some(p))
             if prev == p && at.elapsed() < COALESCE && !self.undo.is_empty());
         if !repeat {
             self.undo.push(inv);
         }
         self.redo.clear();
-        self.last_commit = paths.map(|p| (Instant::now(), p));
+        self.last_commit = paths.map(|p| Last::Mine(Instant::now(), p));
     }
 
     pub fn chat(&self) -> &crate::agent::Chat {

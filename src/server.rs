@@ -21,6 +21,9 @@ use std::{
 };
 use tokio::sync::broadcast;
 
+/// The client share-link viewers' comments come from. Not an agent's 0: Ctrl+Z must not delete them.
+const VIEWER: u64 = u64::MAX - 1;
+
 // Message types. Key "$t" holds the type.
 pub const T: &str = "$t";
 pub const CURSOR_MOVE: u64 = 0;
@@ -122,7 +125,7 @@ impl App {
                 .collect();
             if !applied.is_empty() {
                 room.unsaved = files::save(file_id, &room.doc).err();
-                let msg = json!({ T: FILE_EDIT_BATCH, "fileId": file_id, "edits": applied });
+                let msg = json!({ T: FILE_EDIT_BATCH, "fileId": file_id, "edits": applied, "at": now_ms() });
                 let _ = room.tx.send((from, msg.to_string()));
             }
             applied.len()
@@ -238,6 +241,13 @@ pub fn export_dir() -> PathBuf {
         .map(|h| PathBuf::from(h).join("Downloads"))
         .filter(|d| d.is_dir())
         .unwrap_or_else(|| data_dir().join("exports"))
+}
+
+/// Unix time in milliseconds.
+pub fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
 }
 
 pub fn data_dir() -> PathBuf {
@@ -593,8 +603,7 @@ fn collect(
             let Some(edit) = share_comment(&app.doc(file_id), id, &c) else {
                 continue;
             };
-            // From client 0, so the open tab gets it too.
-            if app.apply(file_id, 0, &[edit]) == 0 {
+            if app.apply(file_id, VIEWER, &[edit]) == 0 {
                 continue; // deleted meanwhile: it stays on the Worker
             }
             new += 1;

@@ -281,6 +281,29 @@ fn an_agent_edit_shows_its_artboard_working(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_terminal_agents_requests_undo_one_by_one(cx: &mut TestAppContext) {
+    let (ws, cx, _g, _rt) = open(cx, "gpui-mcp-undo");
+    let was = style(&ws, cx, "label", "color");
+    // All queued before the app looks, as when its window is hidden.
+    let send = |cx: &mut VisualTestContext, at: u64, path: &str, value: Value| {
+        let edit = json!({ "type": "add", "path": path, "value": value });
+        let msg =
+            json!({ crate::server::T: crate::server::FILE_EDIT_BATCH, "edits": [edit], "at": at });
+        cx.update(|_, app| ws.read(app).server.broadcast("welcome", 0, msg));
+    };
+    send(cx, 1_000, "/nodes/label/styles/color", json!("#111111"));
+    send(cx, 5_000, "/nodes/label/styles/color", json!("#222222"));
+    send(cx, 60_000, "/nodes/label/styles/color", json!("#333333"));
+    ws.update(cx, |w, _| w.tab_mut().unwrap().poll());
+    assert_eq!(style(&ws, cx, "label", "color"), "#333333");
+    let undo = |cx: &mut VisualTestContext| ws.update(cx, |w, cx| w.with_tab(cx, |t, s| t.undo(s)));
+    undo(cx);
+    assert_eq!(style(&ws, cx, "label", "color"), "#222222");
+    undo(cx);
+    assert_eq!(style(&ws, cx, "label", "color"), was);
+}
+
+#[gpui_kit::test]
 fn frame_and_text_tools_create_layers(cx: &mut TestAppContext) {
     let (ws, cx, _g, _rt) = open(cx, "gpui-tools");
     let p = at(&ws, cx, 700.0, 120.0);

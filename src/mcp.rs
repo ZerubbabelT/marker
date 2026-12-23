@@ -13,10 +13,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
 
 fn new_id() -> String {
-    let ms = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_millis();
+    let ms = crate::server::now_ms();
     format!("mcp-{ms:x}-{}", NEXT_ID.fetch_add(1, Ordering::Relaxed))
 }
 
