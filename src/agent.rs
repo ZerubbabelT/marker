@@ -15,15 +15,29 @@ use std::{
 /// The client id the agent's edits and cursor come from.
 pub const CLIENT: u64 = u64::MAX;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Provider {
     #[default]
     Claude,
     Codex,
 }
 
+/// A model a CLI offers, as the CLI itself reports it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Model {
+    /// What `--model` takes; empty for the CLI's own default.
+    pub id: String,
+    pub name: String,
+    /// Reasoning levels, lightest first.
+    pub efforts: Vec<String>,
+    /// The level it uses when none is picked, if the CLI says.
+    pub default_effort: Option<String>,
+    /// An older model, listed behind "Show more".
+    pub older: bool,
+}
+
 impl Provider {
-    pub const ALL: &[Provider] = &[Provider::Claude, Provider::Codex];
+    pub const ALL: [Provider; 2] = [Provider::Claude, Provider::Codex];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -32,60 +46,112 @@ impl Provider {
         }
     }
 
-    pub fn models(self) -> &'static [(&'static str, &'static str)] {
+    /// The commands that install it and log in.
+    pub fn setup(self) -> (&'static str, &'static str) {
         match self {
-            Provider::Claude => &[("opus", "Opus"), ("sonnet", "Sonnet"), ("haiku", "Haiku")],
-            Provider::Codex => &[("", "Default")],
+            Provider::Claude => ("npm i -g @anthropic-ai/claude-code", "claude auth login"),
+            Provider::Codex => ("npm i -g @openai/codex", "codex login"),
         }
     }
 
-    pub fn available(self) -> bool {
+    /// The CLI to run: `MARKER_CLAUDE` / `MARKER_CODEX`, else the one on PATH.
+    fn bin(self) -> String {
+        let (var, name) = match self {
+            Provider::Claude => ("MARKER_CLAUDE", "claude"),
+            Provider::Codex => ("MARKER_CODEX", "codex"),
+        };
+        std::env::var(var).unwrap_or(name.into())
+    }
+
+    /// The models the CLI offers, or None if it isn't installed. Runs the CLI, so call it off the UI thread.
+    pub fn models(self) -> Option<Vec<Model>> {
+        let mut cmd = Command::new(self.bin());
         match self {
-            Provider::Claude => available(),
-            Provider::Codex => codex_available(),
+            // The Agent SDK's handshake: Claude Code answers with its models, and no turn runs.
+            Provider::Claude => cmd.args([
+                "-p",
+                "--input-format",
+                "stream-json",
+                "--output-format",
+                "stream-json",
+                "--verbose",
+                "--strict-mcp-config",
+                "--setting-sources",
+                "",
+            ]),
+            Provider::Codex => cmd.args(["debug", "models"]),
+        };
+        let mut child = cmd
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .ok()?;
+        if let Some(mut stdin) = child.stdin.take() {
+            let ask = json!({ "type": "control_request", "request_id": "models", "request": { "subtype": "initialize" } });
+            let _ = writeln!(stdin, "{ask}");
         }
+        let out = child.wait_with_output().ok()?;
+        let mut models = parse_models(self, &String::from_utf8_lossy(&out.stdout));
+        if models.is_empty() {
+            // A version that can't list them still runs with its own default.
+            models.push(Model {
+                id: String::new(),
+                name: "Default".into(),
+                efforts: vec![],
+                default_effort: None,
+                older: false,
+            });
+        }
+        Some(models)
     }
 }
 
-/// Per-turn settings from the prompt box.
-#[derive(Clone, Copy, Default)]
-pub struct Options {
-    /// Index into the selected provider's model list.
-    pub model: usize,
-}
-
-/// The Claude Code binary: `MARKER_CLAUDE`, else `claude` on PATH.
-fn claude_bin() -> String {
-    std::env::var("MARKER_CLAUDE").unwrap_or("claude".into())
-}
-
-fn codex_bin() -> String {
-    std::env::var("MARKER_CODEX").unwrap_or("codex".into())
-}
-
-/// Whether Claude Code is installed (checked once).
-pub fn available() -> bool {
-    static FOUND: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *FOUND.get_or_init(|| {
-        Command::new(claude_bin())
-            .arg("--version")
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .is_ok_and(|s| s.success())
-    })
-}
-
-fn codex_available() -> bool {
-    static FOUND: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *FOUND.get_or_init(|| {
-        Command::new(codex_bin())
-            .arg("--version")
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .is_ok_and(|s| s.success())
-    })
+/// The models in `claude`'s handshake reply or in `codex debug models`, best first.
+fn parse_models(provider: Provider, out: &str) -> Vec<Model> {
+    let text = |v: &Value| v.as_str().unwrap_or("").to_string();
+    let mut models = vec![];
+    for v in serde_json::Deserializer::from_str(out)
+        .into_iter::<Value>()
+        .map_while(Result::ok)
+    {
+        let list = match provider {
+            Provider::Claude => &v["response"]["response"]["models"],
+            Provider::Codex => &v["models"],
+        };
+        for m in list.as_array().into_iter().flatten() {
+            models.push(match provider {
+                // "default" repeats one of the others.
+                Provider::Claude if m["value"] == "default" => continue,
+                Provider::Claude => Model {
+                    id: text(&m["value"]),
+                    name: text(&m["displayName"]),
+                    efforts: m["supportedEffortLevels"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .map(text)
+                        .collect(),
+                    default_effort: None,
+                    older: m["overflow"] == true,
+                },
+                Provider::Codex if m["visibility"] != "list" => continue,
+                Provider::Codex => Model {
+                    id: text(&m["slug"]),
+                    name: text(&m["display_name"]),
+                    efforts: m["supported_reasoning_levels"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .map(|l| text(&l["effort"]))
+                        .collect(),
+                    default_effort: m["default_reasoning_level"].as_str().map(String::from),
+                    older: false,
+                },
+            });
+        }
+    }
+    models
 }
 
 /// A file attached to the next message: its name and the content block sent with it.
@@ -153,11 +219,14 @@ pub struct ToolInfo {
     pub image: Option<RgbaImage>,
 }
 
-/// One chat in one open file; a Claude Code session, resumed on every message.
+/// One chat in one open file: one CLI session, resumed on every message.
 #[derive(Default)]
 pub struct Chat {
     /// Provider-specific sessions cannot be shared between CLIs.
     pub provider: Provider,
+    /// The picked model's id and reasoning level; empty for the CLI's own default.
+    pub model: String,
+    pub effort: String,
     /// Named after its first message.
     pub title: String,
     pub log: Vec<(Role, String)>,
@@ -200,8 +269,18 @@ fn system(file: &str) -> String {
 }
 
 impl Chat {
+    /// An empty chat with this one's provider, model and reasoning level.
+    pub fn fresh(&self) -> Chat {
+        Chat {
+            provider: self.provider,
+            model: self.model.clone(),
+            effort: self.effort.clone(),
+            ..Default::default()
+        }
+    }
+
     /// Send the input as a new turn, resuming this chat's provider session.
-    pub fn send(&mut self, app: &server::App, wake: &server::Wake, file: &str, opts: Options) {
+    pub fn send(&mut self, app: &server::App, wake: &server::Wake, file: &str) {
         let text = std::mem::take(&mut self.input).trim().to_string();
         if text.is_empty() || self.busy {
             return;
@@ -219,11 +298,10 @@ impl Chat {
 
         let addr = server::ADDR.lock().unwrap().clone();
         let mcp = json!({ "mcpServers": { "marker": { "type": "http", "url": format!("http://{addr}/mcp/agent/{file}") } } });
-        let mut cmd = Command::new(match self.provider {
-            Provider::Claude => claude_bin(),
-            Provider::Codex => codex_bin(),
-        });
-        if self.provider == Provider::Claude {
+        let provider = self.provider;
+        let mut cmd = Command::new(provider.bin());
+        let mut images = vec![]; // temp files, deleted when the turn ends
+        let message = if provider == Provider::Claude {
             // Only marker's tools: no shell, no file access, no user settings or hooks.
             cmd.args([
                 "-p",
@@ -249,49 +327,68 @@ impl Chat {
                 "--disable-slash-commands",
                 "--append-system-prompt",
                 &system(file),
-            ])
-            .current_dir(server::data_dir())
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-            if let Some(m) = Provider::Claude
-                .models()
-                .get(opts.model)
-                .map(|m| m.0)
-                .filter(|m| !m.is_empty())
-            {
-                cmd.args(["--model", m]);
+            ]);
+            if !self.model.is_empty() {
+                cmd.args(["--model", &self.model]);
+            }
+            if !self.effort.is_empty() {
+                cmd.args(["--effort", &self.effort]);
             }
             if let Some(s) = &self.session {
                 cmd.args(["--resume", s]);
             }
+            json!({ "type": "user", "message": { "role": "user", "content": content } }).to_string()
         } else {
+            let mut prompt = system(file);
+            for block in &content {
+                if let Some(t) = block["text"].as_str() {
+                    prompt.push_str(&format!("\n\n{t}"));
+                } else if let Some(bytes) =
+                    block["source"]["data"].as_str().and_then(render::unbase64)
+                {
+                    // Codex takes images as files.
+                    let path =
+                        std::env::temp_dir().join(format!("marker-{}", uuid::Uuid::new_v4()));
+                    match std::fs::write(&path, bytes) {
+                        Ok(()) => images.push(path),
+                        Err(e) => self
+                            .log
+                            .push((Role::Error, format!("Couldn't attach the image: {e}"))),
+                    }
+                }
+            }
             let url = format!("http://{addr}/mcp/agent/{file}");
-            let prompt = format!("{}\n\nUser request:\n{}", system(file), text);
-            let model = Provider::Codex.models().get(opts.model).map_or("", |m| m.0);
-            cmd.args(codex_args(self.session.as_deref(), &url, model, &prompt))
-                .current_dir(server::data_dir());
-        }
-        let mut child = match cmd.spawn() {
+            cmd.args(codex_args(
+                self.session.as_deref(),
+                &url,
+                &self.model,
+                &self.effort,
+                &images,
+            ));
+            prompt
+        };
+        let spawned = cmd
+            .current_dir(server::data_dir())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn();
+        let mut child = match spawned {
             Ok(c) => c,
             Err(e) => {
                 self.log.push((
                     Role::Error,
                     format!(
                         "Couldn't start {} ({e}). Install it and log in, then try again.",
-                        self.provider.name()
+                        provider.name()
                     ),
                 ));
+                images.iter().for_each(|p| drop(std::fs::remove_file(p)));
                 return;
             }
         };
-        if self.provider == Provider::Claude {
-            let msg = json!({ "type": "user", "message": { "role": "user", "content": content } });
-            if let Some(mut stdin) = child.stdin.take() {
-                let _ = writeln!(stdin, "{msg}"); // dropped here: EOF ends the run after this message
-            }
-        } else if let Some(stdin) = child.stdin.take() {
-            drop(stdin);
+        if let Some(mut stdin) = child.stdin.take() {
+            let _ = writeln!(stdin, "{message}"); // dropped here: EOF ends the run after this message
         }
         let (out, err) = (child.stdout.take().unwrap(), child.stderr.take().unwrap());
         let child = Arc::new(Mutex::new(child));
@@ -301,15 +398,15 @@ impl Chat {
         self.busy = true;
         self.stopped = false;
         self.started = Some(Instant::now());
-        let (app, wake, file, provider) =
-            (app.clone(), wake.clone(), file.to_string(), self.provider);
+        let (app, wake, file) = (app.clone(), wake.clone(), file.to_string());
         std::thread::spawn(move || {
             let notify = |e: Event| {
                 let _ = tx.send(e);
                 wake();
             };
             let mut failed = false;
-            let mut last = Instant::now();
+            let began = Instant::now();
+            let mut last = began;
             for line in BufReader::new(out).lines().map_while(Result::ok) {
                 let Ok(v) = serde_json::from_str::<Value>(&line) else {
                     continue;
@@ -344,11 +441,17 @@ impl Chat {
                                     notify(Event::ToolDone {
                                         id,
                                         failed: item["status"].as_str() == Some("failed"),
-                                        image: None,
+                                        image: item["result"]["content"]
+                                            .as_array()
+                                            .into_iter()
+                                            .flatten()
+                                            .find_map(|c| c["data"].as_str())
+                                            .and_then(thumbnail),
                                     });
                                 }
                                 _ => {}
                             }
+                            last = Instant::now();
                         }
                         Some("item.started") => {
                             let item = &v["item"];
@@ -373,12 +476,14 @@ impl Chat {
                             }
                         }
                         Some("turn.completed") => {
-                            notify(Event::Took(v["turn"]["duration_ms"].as_u64().unwrap_or(0)));
+                            notify(Event::Took(began.elapsed().as_millis() as u64));
                         }
-                        Some("error") => {
+                        // Not "error": it also reports retries that go on to work.
+                        Some("turn.failed") => {
                             failed = true;
                             notify(Event::Error(error_text(
-                                v["message"]
+                                provider,
+                                v["error"]["message"]
                                     .as_str()
                                     .unwrap_or("Codex stopped with an error."),
                             )));
@@ -448,6 +553,7 @@ impl Chat {
                         Some("result") if v["is_error"] == true => {
                             failed = true;
                             notify(Event::Error(error_text(
+                                provider,
                                 v["result"]
                                     .as_str()
                                     .unwrap_or("Claude Code stopped with an error."),
@@ -466,8 +572,9 @@ impl Chat {
                     .rev()
                     .find(|l| !l.trim().is_empty())
                     .unwrap_or("Stopped.");
-                notify(Event::Error(error_text(last)));
+                notify(Event::Error(error_text(provider, last)));
             }
+            images.iter().for_each(|p| drop(std::fs::remove_file(p)));
             notify(Event::Done);
             app.broadcast(
                 &file,
@@ -547,29 +654,42 @@ impl Chat {
     }
 }
 
-/// `codex exec` arguments. The sandbox goes in as config on every run: `exec resume` has no `--sandbox`
-/// flag, and a resumed turn must stay read-only too, since share-link comments reach the agent.
-fn codex_args(session: Option<&str>, url: &str, model: &str, prompt: &str) -> Vec<String> {
+/// `codex exec` arguments; the prompt goes in on stdin. Codex may use marker's tools without asking, and
+/// nothing else that acts: no shell, no connected apps (GitHub, …), no plugins, no writing to disk. A
+/// resumed turn gets the same limits, since share-link comments reach the agent.
+fn codex_args(
+    session: Option<&str>,
+    url: &str,
+    model: &str,
+    effort: &str,
+    images: &[std::path::PathBuf],
+) -> Vec<String> {
     let mut a = vec!["exec".to_string()];
     if let Some(s) = session {
         a.extend(["resume".into(), s.into()]);
     }
+    a.extend(images.iter().map(|p| format!("--image={}", p.display())));
     a.extend(["--json", "--ignore-user-config", "--skip-git-repo-check"].map(String::from));
     for c in [
         "sandbox_mode=\"read-only\"".to_string(),
         "approval_policy=\"never\"".into(),
-        format!(
-            "mcp_servers.marker.url={}",
-            serde_json::to_string(url).unwrap()
-        ),
+        "features.apps=false".into(),
+        "features.plugins=false".into(),
+        "features.shell_tool=false".into(),
+        "features.multi_agent=false".into(),
+        format!("mcp_servers.marker.url={}", json!(url)),
         "mcp_servers.marker.enabled=true".into(),
+        "mcp_servers.marker.default_tools_approval_mode=\"approve\"".into(),
     ] {
         a.extend(["-c".into(), c]);
     }
     if !model.is_empty() {
         a.extend(["--model".into(), model.into()]);
     }
-    a.push(prompt.into());
+    if !effort.is_empty() {
+        a.extend(["--effort".into(), effort.into()]);
+    }
+    a.push("-".into());
     a
 }
 
@@ -591,12 +711,18 @@ fn thumbnail(b64: &str) -> Option<RgbaImage> {
     Some(img)
 }
 
-/// Claude Code's errors, with the fix when it's the usual one.
-fn error_text(e: &str) -> String {
+/// A CLI's error, with the fix when it's the usual one.
+fn error_text(provider: Provider, e: &str) -> String {
     let l = e.to_lowercase();
-    if l.contains("login") || l.contains("api key") || l.contains("authenticat") {
-        "Claude Code isn't logged in. Run `claude` in a terminal and use /login, then try again."
-            .into()
+    if ["login", "log in", "api key", "authenticat", "unauthorized"]
+        .iter()
+        .any(|w| l.contains(w))
+    {
+        format!(
+            "{} isn't logged in. Run `{}` in a terminal, then try again.",
+            provider.name(),
+            provider.setup().1
+        )
     } else {
         e.trim().to_string()
     }
@@ -630,17 +756,50 @@ pub fn point_at(app: &server::App, args: &Value, content: &Value) {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     #[test]
-    fn codex_stays_read_only_when_a_chat_is_resumed() {
+    fn codex_stays_limited_to_marker_when_a_chat_is_resumed() {
         for session in [None, Some("thread-1")] {
-            let a = super::codex_args(session, "http://127.0.0.1:1/mcp/agent/f", "", "hi");
-            let sandbox = a
-                .windows(2)
-                .any(|w| w[0] == "-c" && w[1] == "sandbox_mode=\"read-only\"");
-            assert!(sandbox, "{session:?}: {a:?}");
-            assert_eq!(a.last().unwrap(), "hi");
+            let a = codex_args(session, "http://127.0.0.1:1/mcp/agent/f", "", "", &[]);
+            for limit in [
+                "sandbox_mode=\"read-only\"",
+                "features.apps=false",
+                "features.shell_tool=false",
+            ] {
+                let set = a.windows(2).any(|w| w[0] == "-c" && w[1] == limit);
+                assert!(set, "{limit} {session:?}: {a:?}");
+            }
+            assert_eq!(a.last().unwrap(), "-");
         }
-        let resumed = super::codex_args(Some("thread-1"), "u", "", "hi");
+        let resumed = codex_args(Some("thread-1"), "u", "", "", &[]);
         assert_eq!(resumed[..3], ["exec", "resume", "thread-1"]);
+    }
+
+    /// Shapes copied from Claude Code 2.1.358 and Codex 0.180.0.
+    #[test]
+    fn models_are_read_from_what_each_cli_reports() {
+        let claude = r#"{"type":"control_response","response":{"response":{"models":[
+            {"value":"default","displayName":"Default (recommended)"},
+            {"value":"opus","displayName":"Opus 5.6","supportedEffortLevels":["low","high"]},
+            {"value":"claude-haiku-4-5","displayName":"Haiku 4.5","overflow":true}]}}}"#;
+        let m = parse_models(Provider::Claude, claude);
+        assert_eq!(m.len(), 2);
+        assert_eq!(
+            (&*m[0].id, &*m[0].name, m[0].older),
+            ("opus", "Opus 5.6", false)
+        );
+        assert_eq!(m[0].efforts, ["low", "high"]);
+        assert!(m[1].older && m[1].efforts.is_empty());
+
+        let codex = r#"{"models":[{"slug":"hidden","visibility":"hide"},
+            {"slug":"gpt-6-luna","display_name":"GPT-6-Luna","visibility":"list","default_reasoning_level":"medium",
+             "supported_reasoning_levels":[{"effort":"low"},{"effort":"medium"}]}]}"#;
+        let m = parse_models(Provider::Codex, codex);
+        assert_eq!(m.len(), 1);
+        assert_eq!((&*m[0].id, &*m[0].name), ("gpt-6-luna", "GPT-6-Luna"));
+        assert_eq!(m[0].efforts, ["low", "medium"]);
+        assert_eq!(m[0].default_effort.as_deref(), Some("medium"));
+        assert!(parse_models(Provider::Codex, "error: unknown command").is_empty());
     }
 }

@@ -110,7 +110,7 @@ pub fn cmd(m: &gpui_kit::Modifiers) -> bool {
 
 fn key_bindings() -> Vec<KeyBinding> {
     let c = Some(CANVAS);
-    vec![
+    let mut keys = vec![
         KeyBinding::new("ctrl-alt-g", FrameSelection, c),
         KeyBinding::new("ctrl-alt-k", CreateComponent, c),
         KeyBinding::new("ctrl-alt-b", DetachInstance, c),
@@ -170,7 +170,15 @@ fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("shift-up", NudgeUpBig, c),
         KeyBinding::new("shift-down", NudgeDownBig, c),
         KeyBinding::new("ctrl-n", NewFile, None),
-    ]
+    ];
+    for (i, key) in agent::PICK_KEYS.into_iter().enumerate() {
+        keys.push(KeyBinding::new(
+            key,
+            agent::PickModel(i),
+            Some(agent::PICKER),
+        ));
+    }
+    keys
 }
 
 /// What the sidebar shows.

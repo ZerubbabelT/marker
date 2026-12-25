@@ -604,26 +604,8 @@ out({"type": "result", "subtype": "success", "is_error": False, "result": "Done.
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
     unsafe { std::env::set_var("MARKER_CLAUDE", &script) };
 
-    cx.update(|window, app| {
-        ws.update(app, |ws, cx| {
-            ws.agent
-                .input
-                .update(cx, |s, cx| s.set_value("Make the dot red", window, cx));
-            ws.send(window, cx);
-        })
-    });
-    for _ in 0..500 {
-        frame(cx);
-        if !tab(&ws, cx, |t| t.agent_busy()) {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
-    frame(cx);
+    let said = run_turn(&ws, cx, "Make the dot red");
     unsafe { std::env::remove_var("MARKER_CLAUDE") };
-    let said: Vec<String> = tab(&ws, cx, |t| {
-        t.chat().log.iter().map(|(_, s)| s.clone()).collect()
-    });
     assert!(
         said[1].starts_with("Thought for") && said[1].ends_with("\nThe dot is blue."),
         "{said:?}"
@@ -668,6 +650,99 @@ out({"type": "result", "subtype": "success", "is_error": False, "result": "Done.
     assert_eq!(
         tab(&ws, cx, |t| t.doc["nodes"]["label"]["textValue"].clone()),
         "ISSUE NO. 01 — FIRST WORDS"
+    );
+}
+
+/// Runs the open chat's turn to its end and returns the chat's rows.
+fn run_turn(ws: &Entity<Workspace>, cx: &mut VisualTestContext, prompt: &str) -> Vec<String> {
+    cx.update(|window, app| {
+        ws.update(app, |ws, cx| {
+            ws.agent
+                .input
+                .update(cx, |s, cx| s.set_value(prompt.to_string(), window, cx));
+            ws.send(window, cx);
+        })
+    });
+    for _ in 0..500 {
+        frame(cx);
+        if !tab(ws, cx, |t| t.agent_busy()) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    frame(cx);
+    tab(ws, cx, |t| {
+        t.chat().log.iter().map(|(_, s)| s.clone()).collect()
+    })
+}
+
+#[gpui_kit::test]
+fn a_codex_turn_runs_and_resumes(cx: &mut TestAppContext) {
+    let (ws, cx, _g, _rt) = open(cx, "gpui-codex");
+    // A stand-in for `codex exec`, printing lines copied from Codex 0.180.0. It answers with its arguments.
+    let dir = std::env::var("XDG_DATA_HOME").unwrap();
+    let script = format!("{dir}/codex");
+    std::fs::write(&script, r##"#!/usr/bin/env python3
+import sys, json
+args, prompt = sys.argv[1:], sys.stdin.read()
+images = [open(a[8:], "rb").read(4) for a in args if a.startswith("--image=")]
+out = lambda v: print(json.dumps(v), flush=True)
+out({"type": "thread.started", "thread_id": "t1"})
+if "fail" in prompt:
+    out({"type": "error", "message": "Reconnecting... 1/5"})
+    out({"type": "turn.failed", "error": {"message": "You have hit your usage limit."}})
+    sys.exit(1)
+call = {"id": "item_1", "type": "mcp_tool_call", "server": "marker", "tool": "get_screenshot", "arguments": {}}
+out({"type": "item.started", "item": {**call, "status": "in_progress"}})
+png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="
+out({"type": "item.completed", "item": {**call, "status": "completed", "result": {"content": [{"type": "image", "data": png}]}}})
+said = [args[1] == "resume" and args[2], args[args.index("--model") + 1], "notes.txt" in prompt, images == [b"\x89PNG"]]
+out({"type": "item.completed", "item": {"id": "item_2", "type": "agent_message", "text": json.dumps(said)}})
+out({"type": "turn.completed", "usage": {}})
+"##).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    unsafe { std::env::set_var("MARKER_CODEX", &script) };
+    let png = image::RgbaImage::new(1, 1);
+    let mut bytes = std::io::Cursor::new(vec![]);
+    png.write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+    cx.update(|_, app| {
+        ws.update(app, |ws, cx| {
+            ws.with_tab(cx, |t, _| {
+                let c = t.chat_mut();
+                c.provider = crate::agent::Provider::Codex;
+                c.model = "gpt-6-luna".into();
+                for (name, b) in [("notes.txt", &b"hi"[..]), ("a.png", bytes.get_ref())] {
+                    c.attachments
+                        .push(crate::agent::Attachment::new(name, b).unwrap());
+                }
+            })
+        })
+    });
+    let said = run_turn(&ws, cx, "Look");
+    assert_eq!(
+        said,
+        [
+            "Look",
+            "notes.txt",
+            "a.png",
+            "get screenshot",
+            r#"[false, "gpt-6-luna", true, true]"#
+        ]
+    );
+    assert!(cx.update(|_, app| ws.read(app).agent.has_shot(0, 3)));
+    let said = run_turn(&ws, cx, "Again");
+    assert_eq!(
+        said.last().unwrap(),
+        r#"["t1", "gpt-6-luna", false, false]"#,
+        "the chat is resumed"
+    );
+    // One error row, and none for the retry before it.
+    let said = run_turn(&ws, cx, "fail");
+    unsafe { std::env::remove_var("MARKER_CODEX") };
+    assert_eq!(
+        said[said.len() - 2..],
+        ["fail", "You have hit your usage limit."]
     );
 }
 

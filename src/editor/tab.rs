@@ -142,10 +142,9 @@ pub struct Tab {
     pub editing: Option<TextEditing>,
     pub renaming: Option<(String, String)>,
     pub expanded: HashSet<String>,
-    /// Agent chats in this file (the dropdown in the Agent tab), the one shown, and the prompt box settings.
+    /// Agent chats in this file (the dropdown in the Agent tab), and the one shown.
     pub chats: Vec<crate::agent::Chat>,
     pub chat_i: usize,
-    pub agent_opts: crate::agent::Options,
     /// Export section: chosen format (index into `EXPORTS`) and where the last export went.
     pub export_format: usize,
     pub last_export: Option<String>,
@@ -268,7 +267,6 @@ impl Tab {
             expanded,
             chats: vec![Default::default()],
             chat_i: 0,
-            agent_opts: Default::default(),
             export_format: 0,
             last_export: None,
             agent_turn: None,
@@ -478,7 +476,7 @@ impl Tab {
     /// Start a fresh chat (reusing the current one if it's still empty).
     pub fn new_chat(&mut self) {
         if !self.chat().log.is_empty() {
-            self.chats.push(Default::default());
+            self.chats.push(self.chat().fresh());
             self.chat_i = self.chats.len() - 1;
         }
     }
@@ -489,8 +487,8 @@ impl Tab {
             return;
         }
         self.agent_turn = Some((self.doc.clone(), vec![]));
-        let (file, opts) = (self.file.clone(), self.agent_opts);
-        self.chat_mut().send(srv, wake, &file, opts);
+        let file = self.file.clone();
+        self.chat_mut().send(srv, wake, &file);
     }
 
     /// Pick up the agent's progress; when its turn ends, everything it changed becomes one undo step.

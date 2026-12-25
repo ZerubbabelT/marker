@@ -1,23 +1,25 @@
-//! The Agent tab: your local Claude Code, working on this file over MCP. Laid out like Pen's agent: a chat
+//! The Agent tab: your local Claude Code or Codex, working on this file over MCP. Laid out like Pen's agent: a chat
 //! picker and New button, suggestions and tips when empty, markdown replies, collapsible thoughts and tool
-//! rows with live status and screenshots, and a floating composer with attach, model and send.
+//! rows with live status and screenshots, and a floating composer with attach, model picker and send.
 use super::{Workspace, left::icon, paint};
-use crate::agent::{self, Attachment, Role};
+use crate::agent::{self, Attachment, Model, Provider, Role};
 use gpui_kit::component::{
-    ActiveTheme, Disableable, Sizable,
+    ActiveTheme, Disableable, Icon, Selectable, Sizable,
     button::{Button, ButtonRounded, ButtonVariants},
     h_flex,
-    input::{InputEvent, Textarea, TextareaState},
+    input::{Input, InputEvent, InputState, Textarea, TextareaState},
+    kbd::Kbd,
     menu::{DropdownMenu, PopupMenuItem},
+    popover::Popover,
     spinner::Spinner,
     text::TextView,
     v_flex,
 };
 use gpui_kit::{
-    AnyElement, App, AppContext, Context, Div, Entity, ExternalPaths, ImageSource,
-    InteractiveElement, IntoElement, ParentElement, PathPromptOptions, RenderImage, ScrollHandle,
-    SharedString, StatefulInteractiveElement, Styled, Window, assets::IconName as Lucide, div, img,
-    prelude::FluentBuilder, px,
+    AnyElement, App, AppContext, Context, Div, Entity, ExternalPaths, Focusable, ImageSource,
+    InteractiveElement, IntoElement, Keystroke, ParentElement, PathPromptOptions, RenderImage,
+    ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Window,
+    assets::IconName as Lucide, div, img, prelude::FluentBuilder, px,
 };
 use std::{
     collections::{HashMap, HashSet},
@@ -57,7 +59,26 @@ pub struct AgentPanel {
     open: HashSet<String>,
     /// Screenshots tools returned, decoded once.
     shots: HashMap<(usize, usize), Arc<RenderImage>>,
+    /// What each CLI offers, once it has answered: its models, or None if it isn't installed.
+    clis: HashMap<Provider, Option<Vec<Model>>>,
+    /// The model picker: whether it's open, whose models it lists, its search, and "Show more".
+    picking: bool,
+    listed: Provider,
+    search: Entity<InputState>,
+    show_older: bool,
 }
+
+/// Key context of the open model picker.
+pub(super) const PICKER: &str = "ModelPicker";
+/// Picks one of the models it lists, counted from 0.
+#[derive(Clone, PartialEq, Debug, gpui_kit::Action)]
+#[action(namespace = marker, no_json)]
+pub(super) struct PickModel(pub usize);
+
+/// The keys for its first nine models.
+pub(super) const PICK_KEYS: [&str; 9] = [
+    "ctrl-1", "ctrl-2", "ctrl-3", "ctrl-4", "ctrl-5", "ctrl-6", "ctrl-7", "ctrl-8", "ctrl-9",
+];
 
 impl AgentPanel {
     #[cfg(test)]
@@ -78,13 +99,95 @@ impl AgentPanel {
             }
         })
         .detach();
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search models\u{2026}"));
+        cx.subscribe_in(&search, window, |ws, _, e: &InputEvent, _, cx| {
+            if let InputEvent::PressEnter { .. } = e
+                && !ws.agent.shown(cx).is_empty()
+            {
+                ws.pick_listed(0, cx);
+                ws.agent.picking = false;
+            }
+            cx.notify(); // the list follows the search
+        })
+        .detach();
+        // Tests put in their own; asking takes the CLIs about a second.
+        if !cfg!(test) {
+            for p in Provider::ALL {
+                let models = cx.background_executor().spawn(async move { p.models() });
+                cx.spawn(async move |this, cx| {
+                    let models = models.await;
+                    let _ = this.update(cx, |ws, cx| {
+                        ws.agent.clis.insert(p, models);
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
+        }
         AgentPanel {
             input,
             scroll: ScrollHandle::new(),
             seen: 0,
             open: HashSet::new(),
             shots: HashMap::new(),
+            clis: HashMap::new(),
+            picking: false,
+            listed: Provider::default(),
+            search,
+            show_older: false,
         }
+    }
+
+    fn models(&self, p: Provider) -> &[Model] {
+        self.clis.get(&p).and_then(|m| m.as_deref()).unwrap_or(&[])
+    }
+
+    /// The model `chat` uses: the one picked, else its CLI's first. None until the CLI has answered.
+    fn model(&self, chat: &agent::Chat) -> Option<&Model> {
+        let models = self.models(chat.provider);
+        models
+            .iter()
+            .find(|m| m.id == chat.model)
+            .or(models.first())
+    }
+
+    /// The rows the picker lists: one CLI's models, or matches from all of them while searching.
+    fn shown(&self, cx: &App) -> Vec<(Provider, Model)> {
+        let query = self.search.read(cx).value().trim().to_lowercase();
+        let all = Provider::ALL
+            .into_iter()
+            .flat_map(|p| self.models(p).iter().map(move |m| (p, m)));
+        all.filter(|(p, m)| {
+            if query.is_empty() {
+                *p == self.listed && (self.show_older || !m.older)
+            } else {
+                format!("{} {}", p.name(), m.name)
+                    .to_lowercase()
+                    .contains(&query)
+            }
+        })
+        .map(|(p, m)| (p, m.clone()))
+        .collect()
+    }
+}
+
+fn logo(p: Provider, cx: &App) -> Icon {
+    match p {
+        Provider::Claude => Icon::empty()
+            .path("icons/logo-claude.svg")
+            .text_color(gpui_kit::rgb(0xD97757)),
+        Provider::Codex => Icon::empty()
+            .path("icons/logo-openai.svg")
+            .text_color(cx.theme().foreground),
+    }
+}
+
+/// A reasoning level as people read it: "xhigh" is "Extra High".
+fn effort_name(e: &str) -> String {
+    match e {
+        "" => "Default".into(),
+        "xhigh" => "Extra High".into(),
+        _ => e[..1].to_uppercase() + &e[1..],
     }
 }
 
@@ -124,17 +227,48 @@ impl Workspace {
     pub fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.agent.input.read(cx).value().to_string();
         let (srv, wake) = (self.server.clone(), self.wake.clone());
+        // What the composer shows is what runs, picked or not.
+        let model = self
+            .tab()
+            .and_then(|t| self.agent.model(t.chat()))
+            .map(|m| m.id.clone());
         let Some(tab) = self.tab_mut() else { return };
         if text.trim().is_empty() || tab.agent_busy() {
             return;
         }
         tab.chat_mut().input = text;
+        if let Some(id) = model {
+            tab.chat_mut().model = id;
+        }
         tab.ask_agent(&srv, &wake);
         self.side = super::Side::Agent;
         self.agent
             .input
             .update(cx, |s, cx| s.set_value("", window, cx));
         cx.notify();
+    }
+
+    /// Use model `m` of `p` from the next message on. A session can't move between CLIs, so switching to the
+    /// other one mid-chat starts a new chat.
+    fn pick_model(&mut self, p: Provider, m: &Model, cx: &mut Context<Self>) {
+        self.with_tab(cx, |t, _| {
+            if t.chat().provider != p {
+                t.new_chat();
+            }
+            let c = t.chat_mut();
+            c.provider = p;
+            c.model = m.id.clone();
+            if !m.efforts.contains(&c.effort) {
+                c.effort.clear();
+            }
+        })
+    }
+
+    /// Pick the `n`th model the open picker lists.
+    fn pick_listed(&mut self, n: usize, cx: &mut Context<Self>) {
+        if let Some((p, m)) = self.agent.shown(cx).into_iter().nth(n) {
+            self.pick_model(p, &m, cx);
+        }
     }
 
     fn attach_files(&mut self, paths: &[std::path::PathBuf], cx: &mut Context<Self>) {
@@ -196,7 +330,7 @@ fn header(ws: &mut Workspace, cx: &mut Context<Workspace>) -> impl IntoElement +
                                     ws.agent.shots.clear();
                                     ws.with_tab(cx, |t, _| {
                                         if !t.agent_busy() {
-                                            t.chats = vec![Default::default()];
+                                            t.chats = vec![t.chat().fresh()];
                                             t.chat_i = 0;
                                         }
                                     })
@@ -217,61 +351,38 @@ fn header(ws: &mut Workspace, cx: &mut Context<Workspace>) -> impl IntoElement +
         )
 }
 
-fn empty_state(cx: &mut Context<Workspace>) -> impl IntoElement + use<> {
+/// How to get a CLI that isn't installed.
+fn not_installed(p: Provider, cx: &App) -> Div {
+    let theme = cx.theme();
+    let (install, login) = p.setup();
+    let mono = |s: &'static str| div().font_family(theme.mono_font_family.clone()).child(s);
+    v_flex()
+        .gap_1()
+        .child(
+            div()
+                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                .child(format!("{} isn't installed", p.name())),
+        )
+        .child(mono(install))
+        .child(mono(login))
+        .child(
+            div()
+                .text_color(theme.muted_foreground)
+                .child("Run these in a terminal, then restart marker."),
+        )
+}
+
+fn empty_state(ws: &Workspace, cx: &mut Context<Workspace>) -> impl IntoElement + use<> {
     let muted = cx.theme().muted_foreground;
     let mut col = v_flex().gap_2().px_3().pt_2().items_start();
-    if !agent::Provider::Claude.available() && !agent::Provider::Codex.available() {
+    let provider = ws.tab().unwrap().chat().provider;
+    if let Some(None) = ws.agent.clis.get(&provider) {
         col = col.child(
-            v_flex()
-                .gap_1()
+            not_installed(provider, cx)
                 .p_3()
                 .rounded_lg()
                 .border_1()
-                .border_color(cx.theme().border)
-                .child(
-                    div()
-                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                        .child("No agent CLI is installed"),
-                )
-                .child(
-                    div()
-                        .text_color(muted)
-                        .child("Install Claude Code or Codex CLI, then log in."),
-                ),
-        );
-    } else if !agent::Provider::Claude.available() {
-        col = col.child(
-            v_flex()
-                .gap_1()
-                .p_3()
-                .rounded_lg()
-                .border_1()
-                .border_color(cx.theme().border)
-                .child(
-                    div()
-                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                        .child("Claude Code isn't installed"),
-                )
-                .child(
-                    div()
-                        .font_family(cx.theme().mono_font_family.clone())
-                        .child("npm i -g @anthropic-ai/claude-code"),
-                )
-                .child(
-                    div()
-                        .text_color(muted)
-                        .child("Then run `claude` once to log in."),
-                ),
-        );
-    } else if !agent::Provider::Codex.available() {
-        col = col.child(
-            v_flex()
-                .gap_1()
-                .p_3()
-                .rounded_lg()
-                .border_1()
-                .border_color(cx.theme().border)
-                .child(div().text_color(muted).child("Codex CLI isn't installed")),
+                .border_color(cx.theme().border),
         );
     }
     col = col.child(
@@ -296,6 +407,7 @@ fn empty_state(cx: &mut Context<Workspace>) -> impl IntoElement + use<> {
         );
     }
     col = col.child(div().h(px(10.)));
+    let runs_on = format!("Runs on your {}", provider.name());
     for (ic, title, body) in [
         (
             Lucide::MousePointerClick,
@@ -309,7 +421,7 @@ fn empty_state(cx: &mut Context<Workspace>) -> impl IntoElement + use<> {
         ),
         (
             Lucide::Terminal,
-            "Runs on your Claude Code",
+            runs_on.as_str(),
             "It uses your login, not an API key, and can only touch this file.",
         ),
     ] {
@@ -325,7 +437,11 @@ fn empty_state(cx: &mut Context<Workspace>) -> impl IntoElement + use<> {
                         .flex_1()
                         .min_w_0()
                         .gap_0p5()
-                        .child(div().font_weight(gpui_kit::FontWeight::MEDIUM).child(title))
+                        .child(
+                            div()
+                                .font_weight(gpui_kit::FontWeight::MEDIUM)
+                                .child(title.to_string()),
+                        )
                         .child(div().text_color(muted).child(body)),
                 ),
         );
@@ -531,7 +647,7 @@ fn conversation(ws: &mut Workspace, cx: &mut Context<Workspace>) -> Div {
                         .pt(px(2.))
                         .child(icon(Lucide::CircleAlert).small().text_color(theme.danger)),
                 )
-                .child(div().flex_1().child(text.clone()))
+                .child(div().flex_1().min_w_0().child(text.clone()))
                 .into_any_element(),
         };
         col = col.child(el);
@@ -566,13 +682,219 @@ fn chip(i: Lucide, text: String, theme: &gpui_kit::component::Theme) -> Div {
         .child(div().max_w(px(180.)).truncate().child(text))
 }
 
+/// The composer's model button, and the picker it opens: the CLIs, their models with a search, and the
+/// chosen model's reasoning levels.
+fn model_button(ws: &Workspace, cx: &mut Context<Workspace>) -> impl IntoElement + use<> {
+    let chat = ws.tab().unwrap().chat();
+    let provider = chat.provider;
+    let mut label = match (ws.agent.model(chat), ws.agent.clis.get(&provider)) {
+        (Some(m), _) => m.name.clone(),
+        (None, Some(None)) => "Not installed".into(),
+        _ => provider.name().into(),
+    };
+    if !chat.effort.is_empty() {
+        label = format!("{label} · {}", effort_name(&chat.effort));
+    }
+    let (on_open, content) = (cx.entity(), cx.entity());
+    Popover::new("model-picker")
+        .anchor(gpui_kit::Anchor::BottomLeft)
+        .p_0()
+        .bg(cx.theme().popover.alpha(1.))
+        .open(ws.agent.picking)
+        .track_focus(&ws.agent.search.focus_handle(cx))
+        .on_open_change(move |open, window, cx| {
+            on_open.update(cx, |ws, cx| {
+                ws.agent.picking = *open;
+                ws.agent.listed = provider;
+                ws.agent.show_older = false;
+                ws.agent
+                    .search
+                    .update(cx, |s, cx| s.set_value("", window, cx));
+                cx.notify();
+            })
+        })
+        .trigger(
+            Button::new("model")
+                .ghost()
+                .xsmall()
+                .icon(logo(provider, cx))
+                .label(label)
+                .dropdown_caret(true),
+        )
+        .content(move |_, _, cx| content.update(cx, model_picker))
+}
+
+fn model_picker(ws: &mut Workspace, cx: &mut Context<Workspace>) -> AnyElement {
+    let theme = cx.theme().clone();
+    let Some(tab) = ws.tab() else {
+        return div().into_any_element();
+    };
+    let chat = tab.chat();
+    let (provider, started) = (chat.provider, !chat.log.is_empty());
+    let current = ws.agent.model(chat).cloned();
+    let listed = ws.agent.listed;
+    let shown = ws.agent.shown(cx);
+    let searching = !ws.agent.search.read(cx).value().trim().is_empty();
+    let row = |id: String| {
+        h_flex()
+            .id(SharedString::from(id))
+            .h(px(32.))
+            .flex_none()
+            .px_2()
+            .gap_2()
+            .rounded_md()
+            .cursor_pointer()
+            .hover(|s| s.bg(theme.accent))
+    };
+    let quiet = || div().px_2().py_1().text_color(theme.muted_foreground);
+
+    let mut rail = v_flex()
+        .p_1p5()
+        .gap_1()
+        .border_r_1()
+        .border_color(theme.border);
+    for p in Provider::ALL {
+        rail = rail.child(
+            Button::new(SharedString::from(format!("cli-{}", p.name())))
+                .ghost()
+                .icon(logo(p, cx))
+                .tooltip(p.name())
+                .selected(p == listed && !searching)
+                .on_click(cx.listener(move |ws, _, window, cx| {
+                    ws.agent.listed = p;
+                    ws.agent.show_older = false;
+                    ws.agent.search.update(cx, |s, cx| {
+                        s.set_value("", window, cx);
+                        s.focus(window, cx);
+                    });
+                    cx.notify();
+                })),
+        );
+    }
+
+    let mut list = v_flex()
+        .id("models")
+        .p_1p5()
+        .h(px(250.))
+        .overflow_y_scroll();
+    for (i, (p, m)) in shown.iter().enumerate() {
+        let on = *p == provider && current.as_ref().is_some_and(|c| c.id == m.id);
+        let (pick, p) = (m.clone(), *p);
+        list = list.child(
+            row(format!("model-{i}"))
+                .when(on, |r| r.bg(theme.accent))
+                .child(logo(p, cx).small())
+                .child(div().flex_1().min_w_0().truncate().child(m.name.clone()))
+                .when_some(
+                    PICK_KEYS.get(i).and_then(|k| Keystroke::parse(k).ok()),
+                    |r, key| r.child(Kbd::new(key)),
+                )
+                .on_click(cx.listener(move |ws, _, _, cx| ws.pick_model(p, &pick, cx))),
+        );
+    }
+    if searching {
+        if shown.is_empty() {
+            list = list.child(quiet().child("No models match"));
+        }
+    } else {
+        match ws.agent.clis.get(&listed) {
+            None => list = list.child(quiet().child("Loading models\u{2026}")),
+            Some(None) => list = list.child(not_installed(listed, cx).p_2()),
+            Some(Some(models)) if models.iter().any(|m| m.older) => {
+                let open = ws.agent.show_older;
+                list = list.child(
+                    row("older".into())
+                        .text_color(theme.muted_foreground)
+                        .child(if open { "Show less" } else { "Show more" })
+                        .on_click(cx.listener(move |ws, _, _, cx| {
+                            ws.agent.show_older = !open;
+                            cx.notify();
+                        })),
+                );
+            }
+            _ => {}
+        }
+        if started && listed != provider {
+            list = list.child(quiet().child(format!(
+                "Picking a {} model starts a new chat.",
+                listed.name()
+            )));
+        }
+    }
+
+    let levels = current.filter(|m| !m.efforts.is_empty()).map(|m| {
+        // The level that runs when none is picked: marked if the CLI says, else a row of its own.
+        let default = m.default_effort.clone().unwrap_or_default();
+        let picked = Some(chat.effort.clone())
+            .filter(|e| !e.is_empty())
+            .unwrap_or(default.clone());
+        let own_row = default.is_empty().then(String::new);
+        let mut col = v_flex().p_1p5();
+        for e in own_row.into_iter().chain(m.efforts) {
+            let effort = e.clone();
+            col = col.child(
+                row(format!("effort-{e}"))
+                    .child(div().flex_1().child(effort_name(&e)))
+                    .when(e == default && !e.is_empty(), |r| {
+                        r.child(div().text_color(theme.muted_foreground).child("Default"))
+                    })
+                    .when(e == picked, |r| r.child(icon(Lucide::Check).xsmall()))
+                    .on_click(cx.listener(move |ws, _, _, cx| {
+                        ws.with_tab(cx, |t, _| t.chat_mut().effort = effort.clone())
+                    })),
+            );
+        }
+        v_flex()
+            .w(px(190.))
+            .flex_none()
+            .border_l_1()
+            .border_color(theme.border)
+            .child(
+                h_flex()
+                    .h(px(36.))
+                    .px_3p5()
+                    .gap_2()
+                    .justify_between()
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .text_color(theme.muted_foreground)
+                    .child("Reasoning")
+                    .child(div().min_w_0().truncate().child(m.name)),
+            )
+            .child(col)
+    });
+
+    h_flex()
+        .key_context(PICKER)
+        .items_stretch()
+        .on_action(cx.listener(|ws, pick: &PickModel, _, cx| ws.pick_listed(pick.0, cx)))
+        // Ctrl+1 is Zoom to fit everywhere, and app-wide keys win over a panel's own.
+        .on_action(cx.listener(|ws, _: &super::ZoomToFit, _, cx| ws.pick_listed(0, cx)))
+        .child(rail)
+        .child(
+            v_flex()
+                .w(px(250.))
+                .child(
+                    h_flex()
+                        .h(px(36.))
+                        .px_1p5()
+                        .border_b_1()
+                        .border_color(theme.border)
+                        .child(
+                            Input::new(&ws.agent.search)
+                                .appearance(false)
+                                .prefix(icon(Lucide::Search).small()),
+                        ),
+                )
+                .child(list),
+        )
+        .children(levels)
+        .into_any_element()
+}
+
 fn composer(ws: &mut Workspace, cx: &mut Context<Workspace>) -> impl IntoElement + use<> {
     let theme = cx.theme().clone();
     let tab = ws.tab().unwrap();
-    let provider = tab.chat().provider;
-    let provider_name = provider.name();
-    let models = provider.models();
-    let model = tab.agent_opts.model.min(models.len().saturating_sub(1));
     let selection = tab.selection.as_ref().map(|s| {
         tab.doc["nodes"][s.as_str()]["label"]
             .as_str()
@@ -660,47 +982,7 @@ fn composer(ws: &mut Workspace, cx: &mut Context<Workspace>) -> impl IntoElement
                         })),
                 )
         });
-    let e = entity.clone();
-    let provider_pick = Button::new("provider")
-        .ghost()
-        .xsmall()
-        .label(provider_name)
-        .dropdown_caret(true)
-        .dropdown_menu_with_anchor(gpui_kit::Anchor::BottomRight, move |mut menu, window, _| {
-            menu = menu.min_w(160.).label("PROVIDER");
-            for p in agent::Provider::ALL {
-                let p = *p;
-                menu = menu.item(
-                    PopupMenuItem::new(p.name())
-                        .checked(p == provider)
-                        .disabled(!p.available())
-                        .on_click(window.listener_for(&e, move |ws, _, _, cx| {
-                            ws.with_tab(cx, |t, _| {
-                                t.chat_mut().provider = p;
-                                t.agent_opts.model = 0;
-                            })
-                        })),
-                );
-            }
-            menu
-        });
-    let e = entity.clone();
-    let model_pick = Button::new("model")
-        .ghost()
-        .xsmall()
-        .label(models[model].1)
-        .dropdown_caret(true)
-        .dropdown_menu_with_anchor(gpui_kit::Anchor::BottomRight, move |mut menu, window, _| {
-            menu = menu.min_w(160.);
-            for (i, (_, label)) in models.iter().enumerate() {
-                menu = menu.item(PopupMenuItem::new(*label).checked(i == model).on_click(
-                    window.listener_for(&e, move |ws, _, _, cx| {
-                        ws.with_tab(cx, |t, _| t.agent_opts.model = i)
-                    }),
-                ));
-            }
-            menu
-        });
+    let model_pick = model_button(ws, cx);
     let send = if busy {
         Button::new("stop")
             .primary()
@@ -735,9 +1017,8 @@ fn composer(ws: &mut Workspace, cx: &mut Context<Workspace>) -> impl IntoElement
             h_flex()
                 .gap_1()
                 .child(attach)
-                .child(div().flex_1())
-                .child(provider_pick)
                 .child(model_pick)
+                .child(div().flex_1())
                 .child(send),
         )
 }
@@ -754,7 +1035,7 @@ pub fn agent_tab(
         ws.agent.scroll.scroll_to_bottom();
     }
     let body: AnyElement = if empty {
-        empty_state(cx).into_any_element()
+        empty_state(ws, cx).into_any_element()
     } else {
         conversation(ws, cx).into_any_element()
     };
