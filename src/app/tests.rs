@@ -33,7 +33,7 @@ fn open<'a>(
     rt.spawn(server::serve(srv.clone(), addr.clone()));
     std::thread::sleep(std::time::Duration::from_millis(100));
     let handle = rt.handle().clone();
-    let (ws, vcx) = cx.add_window_view(|window, cx| Workspace::new(srv, handle, addr, window, cx));
+    let (ws, vcx) = cx.add_window_view(|window, cx| Workspace::new(srv, handle, window, cx));
     frame(vcx);
     (ws, vcx, guard, rt)
 }
@@ -262,7 +262,10 @@ fn an_agent_edit_shows_its_artboard_working(cx: &mut TestAppContext) {
             &[json!({ "type": "add", "path": "/nodes/label/styles/color", "value": "#ff0000" })],
         );
     });
-    ws.update(cx, |w, _| w.tab_mut().unwrap().poll());
+    ws.update(cx, |w, _| {
+        let srv = w.server.clone();
+        w.tab_mut().unwrap().poll(&srv)
+    });
     assert_eq!(tab(&ws, cx, |t| t.working_alpha("hello")), Some(1.0));
     assert!(tab(&ws, cx, |t| t.is_working()));
     assert_eq!(
@@ -294,7 +297,10 @@ fn a_terminal_agents_requests_undo_one_by_one(cx: &mut TestAppContext) {
     send(cx, 1_000, "/nodes/label/styles/color", json!("#111111"));
     send(cx, 5_000, "/nodes/label/styles/color", json!("#222222"));
     send(cx, 60_000, "/nodes/label/styles/color", json!("#333333"));
-    ws.update(cx, |w, _| w.tab_mut().unwrap().poll());
+    ws.update(cx, |w, _| {
+        let srv = w.server.clone();
+        w.tab_mut().unwrap().poll(&srv)
+    });
     assert_eq!(style(&ws, cx, "label", "color"), "#333333");
     let undo = |cx: &mut VisualTestContext| ws.update(cx, |w, cx| w.with_tab(cx, |t, s| t.undo(s)));
     undo(cx);

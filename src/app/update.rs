@@ -1,5 +1,6 @@
+use super::Workspace;
 use gpui_kit::{
-    Anchor, App, IntoElement, ParentElement, Styled, Window,
+    Anchor, App, IntoElement, ParentElement, Styled, WeakEntity, Window,
     component::{
         Sizable, WindowExt,
         button::{Button, ButtonVariants},
@@ -158,7 +159,7 @@ fn toast() -> Notification {
 }
 
 /// A small corner card: the versions and an Update now button.
-pub fn show(release: Release, window: &mut Window, cx: &mut App) {
+pub fn show(release: Release, ws: WeakEntity<Workspace>, window: &mut Window, cx: &mut App) {
     let note = toast()
         .title("New update available")
         .message(format!(
@@ -167,14 +168,14 @@ pub fn show(release: Release, window: &mut Window, cx: &mut App) {
             release.version
         ))
         .content(move |_, _, _| {
-            let release = release.clone();
+            let (release, ws) = (release.clone(), ws.clone());
             Button::new("update-now")
                 .primary()
                 .small()
                 .w_full()
                 .mt_2()
                 .label("Update now")
-                .on_click(move |_, window, cx| update_now(&release, window, cx))
+                .on_click(move |_, window, cx| update_now(&release, ws.clone(), window, cx))
                 .into_any_element()
         });
     window.push_notification(note, cx);
@@ -211,7 +212,7 @@ fn progress(version: &str, file: std::path::PathBuf, size: u64) -> Notification 
 }
 
 /// Installs `release` in the background and restarts into it; the release page is the fallback.
-fn update_now(release: &Release, window: &mut Window, cx: &mut App) {
+fn update_now(release: &Release, ws: WeakEntity<Workspace>, window: &mut Window, cx: &mut App) {
     let Release { version, url, size } = release.clone();
     let (Some(_), Ok(file)) = (ASSET, download_path()) else {
         cx.open_url(&url);
@@ -225,7 +226,10 @@ fn update_now(release: &Release, window: &mut Window, cx: &mut App) {
     window
         .spawn(cx, async move |cx| {
             let err = match task.await {
-                Ok(exe) => restart(&exe),
+                Ok(exe) => {
+                    let _ = ws.update(cx, |ws, _| ws.finish_typing());
+                    restart(&exe)
+                }
                 Err(e) => e,
             };
             let _ = cx.update(|window, cx| {

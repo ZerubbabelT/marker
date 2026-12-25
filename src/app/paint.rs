@@ -51,36 +51,47 @@ impl Images {
                 radius,
                 blur,
                 color: c,
-            } => window.paint_drop_shadows(
-                bounds(rect),
-                corners(radius),
-                &[BoxShadow {
+                inside,
+            } => {
+                let shadow = |x: f32, y: f32, spread: f32| BoxShadow {
                     color: color(c),
-                    offset: point(px(0.), px(0.)),
+                    offset: point(px(x), px(y)),
                     blur_radius: px(blur / 2.0),
-                    spread_radius: px(0.),
-                    inset: false,
-                }],
-            ),
+                    spread_radius: px(spread),
+                    inset: inside.is_some(),
+                };
+                if let Some((r, round)) = inside {
+                    let by = rect.center() - r.center();
+                    let spread = (r.width() - rect.width()) / 2.0;
+                    let shadow = shadow(by.x, by.y, spread);
+                    window.paint_inset_shadows(bounds(r), corners(round), &[shadow]);
+                } else {
+                    let shadow = shadow(0.0, 0.0, 0.0);
+                    window.paint_drop_shadows(bounds(rect), corners(radius), &[shadow]);
+                }
+            }
             Shape::Image {
                 rect,
                 uv,
                 radius,
                 image,
-                opacity: _,
+                opacity,
             } => {
                 // The visible part of the image is `uv`; stretch the whole image so that part lands on `rect`.
                 let full = vec2(rect.width() / uv.width(), rect.height() / uv.height());
                 let min = rect.min - vec2(uv.min.x * full.x, uv.min.y * full.y);
                 let image_bounds = bounds(Rect::from_min_size(min, full));
-                let _ = window.paint_image(
-                    bounds(rect),
-                    image_bounds,
-                    corners(radius),
-                    self.get(&image),
-                    0,
-                    false,
-                );
+                let image = self.get(&image);
+                window.with_element_opacity(Some(opacity), |window| {
+                    let _ = window.paint_image(
+                        bounds(rect),
+                        image_bounds,
+                        corners(radius),
+                        image,
+                        0,
+                        false,
+                    );
+                });
             }
             Shape::Circle {
                 center,

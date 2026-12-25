@@ -268,7 +268,11 @@ fn idx(c: u8) -> usize {
 
 /// Fractional index strictly between `a` and `b` (None = open end). Keys never end in '0'.
 pub fn key_between(a: Option<&str>, b: Option<&str>) -> String {
-    midpoint(a.unwrap_or(""), b)
+    match (a, b) {
+        // Two layers with the same key: go right after them both.
+        (Some(a), Some(b)) if a >= b => format!("{a}V"),
+        _ => midpoint(a.unwrap_or(""), b),
+    }
 }
 
 fn midpoint(a: &str, b: Option<&str>) -> String {
@@ -644,7 +648,7 @@ pub fn css(styles: &Map<String, Value>) -> String {
             }
             out.push(c.to_ascii_lowercase());
         }
-        out += &format!(":{};", escape(&val));
+        out += &format!(":{val};");
     }
     out
 }
@@ -654,21 +658,31 @@ pub fn to_html(doc: &Value, id: &str) -> String {
     let n = &doc["nodes"][id];
     let empty = Map::new();
     let style = css(n["styles"].as_object().unwrap_or(&empty));
-    let inner: String = match (n["textValue"].as_str(), n["pathData"].as_str()) {
+    let inner: String = match (n["textValue"].as_str(), path_svg(n, false)) {
         (Some(t), _) => escape(t),
-        // A Path draws as inline SVG; its fill / stroke styles on the div reach the path by inheritance.
-        (_, Some(d)) => format!(
-            r#"<svg width="100%" height="100%" viewBox="{}" preserveAspectRatio="none" style="overflow:visible"><path d="{}" vector-effect="non-scaling-stroke"/></svg>"#,
-            escape(n["viewBox"].as_str().unwrap_or("")),
-            escape(d)
-        ),
+        (_, Some(svg)) => svg,
         _ => children(doc, id).iter().map(|c| to_html(doc, c)).collect(),
     };
     format!(
         r#"<div data-id="{}" data-component="{}" style="{style}">{inner}</div>"#,
         escape(id),
-        escape(n["component"].as_str().unwrap_or(""))
+        escape(n["component"].as_str().unwrap_or("")),
+        style = escape(&style)
     )
+}
+
+/// A Path's drawing as inline SVG (or JSX); its fill / stroke styles on the div around it reach it by inheritance.
+pub fn path_svg(n: &Value, jsx: bool) -> Option<String> {
+    let (style, effect) = if jsx {
+        (r#"{{ overflow: "visible" }}"#, "vectorEffect")
+    } else {
+        (r#""overflow:visible""#, "vector-effect")
+    };
+    Some(format!(
+        r#"<svg width="100%" height="100%" viewBox="{}" preserveAspectRatio="none" style={style}><path d="{}" {effect}="non-scaling-stroke"/></svg>"#,
+        escape(n["viewBox"].as_str().unwrap_or("")),
+        escape(n["pathData"].as_str()?)
+    ))
 }
 
 /// A node subtree as React JSX with inline style objects.
@@ -698,6 +712,7 @@ pub fn to_jsx(doc: &Value, id: &str, depth: usize) -> String {
             vec![format!("{pad}  {{{}}}", json!(t))]
         }
         Some(t) => vec![format!("{pad}  {t}")],
+        None if let Some(svg) = path_svg(n, true) => vec![format!("{pad}  {svg}")],
         None => children(doc, id)
             .iter()
             .map(|c| to_jsx(doc, c, depth + 1))
@@ -921,6 +936,7 @@ mod tests {
 
     #[test]
     fn sort_keys_stay_ordered() {
+        assert_eq!(key_between(Some("k"), Some("k")), "kV", "a tie");
         let mut keys = vec![key_between(None, None)];
         for _ in 0..200 {
             let k = key_between(Some(keys.last().unwrap()), None);

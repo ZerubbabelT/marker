@@ -55,10 +55,10 @@ pub struct AgentPanel {
     scroll: ScrollHandle,
     /// Log length when last drawn, to follow new messages.
     seen: usize,
-    /// Expanded thoughts and tool rows, by "chat:index".
+    /// Expanded thoughts and tool rows, by "file:chat:index".
     open: HashSet<String>,
-    /// Screenshots tools returned, decoded once.
-    shots: HashMap<(usize, usize), Arc<RenderImage>>,
+    /// Screenshots tools returned, decoded once, by file, chat and index.
+    shots: HashMap<(String, usize, usize), Arc<RenderImage>>,
     /// What each CLI offers, once it has answered: its models, or None if it isn't installed.
     clis: HashMap<Provider, Option<Vec<Model>>>,
     /// The model picker: whether it's open, whose models it lists, its search, and "Show more".
@@ -81,9 +81,15 @@ pub(super) const PICK_KEYS: [&str; 9] = [
 ];
 
 impl AgentPanel {
+    /// A file's chats are gone: forget what was shown for them.
+    pub fn forget(&mut self, file: &str) {
+        self.open.retain(|k| !k.starts_with(&format!("{file}:")));
+        self.shots.retain(|k, _| k.0 != file);
+    }
+
     #[cfg(test)]
     pub fn has_shot(&self, chat: usize, i: usize) -> bool {
-        self.shots.contains_key(&(chat, i))
+        self.shots.keys().any(|k| (k.1, k.2) == (chat, i))
     }
 
     pub fn new(window: &mut Window, cx: &mut Context<Workspace>) -> Self {
@@ -326,14 +332,14 @@ fn header(ws: &mut Workspace, cx: &mut Context<Workspace>) -> impl IntoElement +
                             .on_click(window.listener_for(
                                 &entity,
                                 |ws, _, _, cx| {
-                                    ws.agent.open.clear();
-                                    ws.agent.shots.clear();
-                                    ws.with_tab(cx, |t, _| {
-                                        if !t.agent_busy() {
-                                            t.chats = vec![t.chat().fresh()];
-                                            t.chat_i = 0;
-                                        }
-                                    })
+                                    let Some(t) = ws.tab_mut().filter(|t| !t.agent_busy()) else {
+                                        return;
+                                    };
+                                    t.chats = vec![t.chat().fresh()];
+                                    t.chat_i = 0;
+                                    let file = t.file.clone();
+                                    ws.agent.forget(&file);
+                                    cx.notify();
                                 },
                             )),
                         )
@@ -453,6 +459,7 @@ fn conversation(ws: &mut Workspace, cx: &mut Context<Workspace>) -> Div {
     let theme = cx.theme().clone();
     let tab = ws.tab_mut().unwrap();
     let ci = tab.chat_i;
+    let file = tab.file.clone();
     let chat = &mut tab.chats[ci];
     // Decode new screenshots once; the chat keeps only what's left to show.
     let fresh: Vec<(usize, image::RgbaImage)> = chat
@@ -463,7 +470,7 @@ fn conversation(ws: &mut Workspace, cx: &mut Context<Workspace>) -> Div {
     for (i, im) in fresh {
         ws.agent
             .shots
-            .insert((ci, i), Arc::new(paint::render_image(&im)));
+            .insert((file.clone(), ci, i), Arc::new(paint::render_image(&im)));
     }
     let tab = ws.tab().unwrap();
     let chat = tab.chat();
@@ -471,7 +478,7 @@ fn conversation(ws: &mut Workspace, cx: &mut Context<Workspace>) -> Div {
     let mut i = 0;
     while i < chat.log.len() {
         let (role, text) = (&chat.log[i].0, &chat.log[i].1);
-        let key = format!("{ci}:{i}");
+        let key = format!("{file}:{ci}:{i}");
         let el: AnyElement = match role {
             Role::User => h_flex()
                 .justify_end()
@@ -513,7 +520,7 @@ fn conversation(ws: &mut Workspace, cx: &mut Context<Workspace>) -> Div {
                     1 => words.remove(0),
                     n => format!("{} +{}", words[n - 1], n - 1),
                 };
-                let key = format!("{ci}:{start}");
+                let key = format!("{file}:{ci}:{start}");
                 let open = ws.agent.open.contains(&key);
                 let status: AnyElement = if running {
                     Spinner::new()
@@ -582,7 +589,7 @@ fn conversation(ws: &mut Workspace, cx: &mut Context<Workspace>) -> Div {
                 }
                 // Screenshots stay visible when folded: they're the point of the call.
                 for j in start..=i {
-                    if let Some(shot) = ws.agent.shots.get(&(ci, j)) {
+                    if let Some(shot) = ws.agent.shots.get(&(file.clone(), ci, j)) {
                         card = card.child(
                             img(ImageSource::Render(shot.clone()))
                                 .max_h(px(240.))
@@ -972,7 +979,7 @@ fn composer(ws: &mut Workspace, cx: &mut Context<Workspace>) -> impl IntoElement
                                         .as_str()
                                         .unwrap_or("selection")
                                 );
-                                let shot = crate::render::screenshot(&tab.doc, &id, 1.0)
+                                let shot = crate::render::screenshot(&tab.doc, &id, 1.0, 4096.0)
                                     .ok_or("Nothing to render".to_string());
                                 match shot.and_then(|png| Attachment::new(&name, &png)) {
                                     Ok(a) => tab.chat_mut().attachments.push(a),

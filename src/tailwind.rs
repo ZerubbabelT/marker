@@ -292,7 +292,7 @@ pub fn classes(s: &Map<String, Value>, root: bool) -> (Vec<String>, Map<String, 
             "backgroundSize" => Some(match sv {
                 "cover" => "bg-cover".into(),
                 "contain" => "bg-contain".into(),
-                _ => format!("bg-{}", arb(sv)),
+                _ => format!("bg-{}", arb(&format!("length:{sv}"))),
             }),
             "backgroundPosition" if sv == "center" => Some("bg-center".into()),
             "color" => Some(format!("text-{}", color(sv))),
@@ -426,6 +426,7 @@ fn jsx(d: &Value, id: &str, depth: usize, root: bool) -> String {
             vec![format!("{pad}  {{{}}}", json!(t))]
         }
         Some(t) => vec![format!("{pad}  {t}")],
+        None if let Some(svg) = doc::path_svg(n, true) => vec![format!("{pad}  {svg}")],
         None => doc::children(d, id)
             .iter()
             .map(|c| jsx(d, c, depth + 1, false))
@@ -436,6 +437,52 @@ fn jsx(d: &Value, id: &str, depth: usize, root: bool) -> String {
     } else {
         format!("{pad}<{tag}{attrs}>\n{}\n{pad}</{tag}>", inner.join("\n"))
     }
+}
+
+/// Tailwind's named line heights, letter spacings and shadows ("" = the plain `shadow` class).
+const LEADING: &[(&str, f64)] = &[
+    ("none", 1.0),
+    ("tight", 1.25),
+    ("snug", 1.375),
+    ("normal", 1.5),
+    ("relaxed", 1.625),
+    ("loose", 2.0),
+];
+const TRACKING: &[(&str, &str)] = &[
+    ("tighter", "-0.05em"),
+    ("tight", "-0.025em"),
+    ("normal", "0em"),
+    ("wide", "0.025em"),
+    ("wider", "0.05em"),
+    ("widest", "0.1em"),
+];
+const SHADOW: &[(&str, &str)] = &[
+    (
+        "",
+        "0 1px 3px 0 rgb(0 0 0 / 0.1), 0 1px 2px -1px rgb(0 0 0 / 0.1)",
+    ),
+    ("none", "none"),
+    ("sm", "0 1px 2px 0 rgb(0 0 0 / 0.05)"),
+    (
+        "md",
+        "0 4px 6px -1px rgb(0 0 0 / 0.1), 0 2px 4px -2px rgb(0 0 0 / 0.1)",
+    ),
+    (
+        "lg",
+        "0 10px 15px -3px rgb(0 0 0 / 0.1), 0 4px 6px -4px rgb(0 0 0 / 0.1)",
+    ),
+    (
+        "xl",
+        "0 20px 25px -5px rgb(0 0 0 / 0.1), 0 8px 10px -6px rgb(0 0 0 / 0.1)",
+    ),
+    ("2xl", "0 25px 50px -12px rgb(0 0 0 / 0.25)"),
+    ("inner", "inset 0 2px 4px 0 rgb(0 0 0 / 0.05)"),
+];
+
+/// The value in a class like `leading-[24px]`.
+fn arbitrary(v: &str) -> Option<String> {
+    let a = v.strip_prefix('[')?.strip_suffix(']')?;
+    Some(a.replace('_', " "))
 }
 
 /// Styles for a `class` attribute. Unknown classes are ignored.
@@ -481,7 +528,7 @@ pub fn styles(class: &str) -> Map<String, Value> {
     };
     for c in class.split_whitespace() {
         // Responsive / state variants don't apply to a static design.
-        if c.contains(':') {
+        if c.split('[').next().is_some_and(|c| c.contains(':')) {
             continue;
         }
         let mut set = |k: &str, v: Value| {
@@ -509,6 +556,7 @@ pub fn styles(class: &str) -> Map<String, Value> {
                     .map_or("#E5E7EB".into(), |b| b.1);
                 s.insert(c.into(), json!(format!("1px solid {cur}")));
             }
+            "shadow" => set("boxShadow", json!(SHADOW[0].1)),
             "text-left" | "text-center" | "text-right" => set("textAlign", json!(&c[5..])),
             "rounded" | "rounded-none" | "rounded-sm" | "rounded-md" | "rounded-lg"
             | "rounded-xl" | "rounded-2xl" | "rounded-3xl" | "rounded-full" => set(
@@ -574,6 +622,10 @@ pub fn styles(class: &str) -> Map<String, Value> {
                     "bg" => {
                         if let Some(a) = v.strip_prefix('[').and_then(|a| a.strip_suffix(']')) {
                             let a = a.replace('_', " ");
+                            if let Some(size) = a.strip_prefix("length:") {
+                                set("backgroundSize", json!(size));
+                                continue;
+                            }
                             let k = if a.contains("gradient(") || a.starts_with("url(") {
                                 "backgroundImage"
                             } else {
@@ -603,19 +655,19 @@ pub fn styles(class: &str) -> Map<String, Value> {
                         .into_iter()
                         .for_each(|w| set("fontWeight", json!(w.1))),
                     "leading" => {
-                        let a = v
-                            .trim_start_matches('[')
-                            .trim_end_matches(']')
-                            .replace('_', " ");
-                        set(
-                            "lineHeight",
-                            a.parse::<f64>().map_or(json!(a), |n| json!(n)),
-                        );
+                        let line = arbitrary(v)
+                            .map(|a| crate::html::value("lineHeight", &a))
+                            .or(LEADING.iter().find(|l| l.0 == v).map(|l| json!(l.1)))
+                            .or(v
+                                .parse::<f32>()
+                                .ok()
+                                .map(|n| json!(format!("{}px", n * 4.0))));
+                        line.into_iter().for_each(|x| set("lineHeight", x));
                     }
-                    "tracking" => set(
-                        "letterSpacing",
-                        json!(v.trim_start_matches('[').trim_end_matches(']')),
-                    ),
+                    "tracking" => arbitrary(v)
+                        .or(TRACKING.iter().find(|t| t.0 == v).map(|t| t.1.into()))
+                        .into_iter()
+                        .for_each(|x| set("letterSpacing", json!(x))),
                     "rounded" => px(v).into_iter().for_each(|x| set("borderRadius", x)),
                     "opacity" => {
                         let a = v.trim_start_matches('[').trim_end_matches(']');
@@ -625,14 +677,10 @@ pub fn styles(class: &str) -> Map<String, Value> {
                         n.into_iter().for_each(|n| set("opacity", json!(n)));
                     }
                     "overflow" => set("overflow", json!(v)),
-                    "shadow" => set(
-                        "boxShadow",
-                        json!(
-                            v.trim_start_matches('[')
-                                .trim_end_matches(']')
-                                .replace('_', " ")
-                        ),
-                    ),
+                    "shadow" => arbitrary(v)
+                        .or(SHADOW.iter().find(|s| s.0 == v).map(|s| s.1.into()))
+                        .into_iter()
+                        .for_each(|x| set("boxShadow", json!(x))),
                     "mix-blend" => set("mixBlendMode", json!(v)),
                     "border" | "outline" => {
                         let k = prefix.as_str();
@@ -724,6 +772,11 @@ mod tests {
             styles("md:flex hover:bg-red-500 bg-[linear-gradient(90deg,_#000,_#fff)]")["backgroundImage"],
             "linear-gradient(90deg, #000, #fff)"
         );
+        let s = styles("leading-6 tracking-tight shadow-lg bg-[length:100%_100%]");
+        assert_eq!(s["lineHeight"], "24px");
+        assert_eq!(s["letterSpacing"], "-0.025em");
+        assert_eq!(canvas::shadows(s["boxShadow"].as_str().unwrap()).len(), 2);
+        assert_eq!(classes(&s, false).0[0], "bg-[length:100%_100%]");
     }
 
     #[test]

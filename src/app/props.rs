@@ -1280,14 +1280,8 @@ fn properties(
         let mut sec = opt_section(title, add, cx);
         if let Some(b) = &cur {
             let (width, color) = canvas::border(b);
-            let row = ws.color_row(
-                id,
-                key,
-                &color,
-                move |c| format!("{}px solid {c}", fmt_num(width)),
-                window,
-                cx,
-            );
+            let recolor = |c: String| canvas::border_css(b, width, &c);
+            let row = ws.color_row(id, key, &color, recolor, window, cx);
             let (w, typed) = ws.input(
                 &format!("{id}:{key}w"),
                 "Width",
@@ -1295,26 +1289,18 @@ fn properties(
                 window,
                 cx,
             );
-            if let Some(n) = typed {
-                ws.set(
-                    id,
-                    key,
-                    Some(json!(format!(
-                        "{}px solid {color}",
-                        n.trim().trim_end_matches("px")
-                    ))),
-                    cx,
-                );
+            if let Some(n) = typed.as_ref().and_then(|n| canvas::num(&json!(n))) {
+                ws.set(id, key, Some(json!(canvas::border_css(b, n, &color))), cx);
             }
             sec = sec.child(row).child(w);
         }
         col = col.child(sec);
     }
 
-    let sh = s
-        .get("boxShadow")
-        .and_then(|v| v.as_str())
-        .map(String::from);
+    // The section edits the top layer; the ones under it are kept.
+    let layers = s.get("boxShadow").and_then(|v| v.as_str());
+    let layers = layers.map(canvas::shadows).unwrap_or_default();
+    let sh = layers.first().cloned();
     let i = id.to_string();
     let add = sh.is_none().then(|| {
         small_icon_button(format!("{id}-add-shadow"), Lucide::Plus)
@@ -1329,45 +1315,40 @@ fn properties(
             .into_any_element()
     });
     let mut sec = opt_section("Shadow", add, cx);
-    if let Some(v) = &sh {
-        let ([x, y, blur, spread], color) = canvas::shadow(v);
-        let row = ws.color_row(
-            id,
-            "boxShadow",
-            &color,
-            move |c| {
-                format!(
-                    "{}px {}px {}px {}px {c}",
-                    fmt_num(x),
-                    fmt_num(y),
-                    fmt_num(blur),
-                    fmt_num(spread)
-                )
-            },
-            window,
-            cx,
-        );
-        let mut vals = [x, y, blur, spread];
+    if let Some(mut sh) = sh {
+        let css = |top: &canvas::Shadow| {
+            let all: Vec<String> = [top]
+                .into_iter()
+                .chain(&layers[1..])
+                .map(|l| l.css())
+                .collect();
+            all.join(", ")
+        };
+        let recolor = |color| {
+            css(&canvas::Shadow {
+                color,
+                ..sh.clone()
+            })
+        };
+        let row = ws.color_row(id, "boxShadow", &sh.color, recolor, window, cx);
         let mut changed = false;
         let mut r = h_flex().gap_1();
         for (n, label) in ["X", "Y", "B", "S"].iter().enumerate() {
-            let (el, typed) =
-                ws.input(&format!("{id}:sh{n}"), label, &fmt_num(vals[n]), window, cx);
-            if let Some(t) = typed {
-                vals[n] = t.trim().trim_end_matches("px").parse().unwrap_or(vals[n]);
+            let (el, typed) = ws.input(
+                &format!("{id}:sh{n}"),
+                label,
+                &fmt_num(sh.nums[n]),
+                window,
+                cx,
+            );
+            if let Some(v) = typed.and_then(|t| canvas::num(&json!(t))) {
+                sh.nums[n] = v;
                 changed = true;
             }
             r = r.child(div().flex_1().child(el));
         }
         if changed {
-            let v = format!(
-                "{}px {}px {}px {}px {color}",
-                fmt_num(vals[0]),
-                fmt_num(vals[1]),
-                fmt_num(vals[2]),
-                fmt_num(vals[3])
-            );
-            ws.set(id, "boxShadow", Some(json!(v)), cx);
+            ws.set(id, "boxShadow", Some(json!(css(&sh))), cx);
         }
         sec = sec.child(row).child(r);
     }
@@ -1479,9 +1460,25 @@ fn flex_section(
                 .parse::<f32>()
                 .unwrap_or(0.0)
         };
-        let (v, h) = (num(pv, &v), num(ph_, &h));
+        // Only the sides that were typed change.
+        let (t, b) = if pv.is_some() {
+            (num(pv.clone(), &v), num(pv, &v))
+        } else {
+            (t, b)
+        };
+        let (l, r) = if ph_.is_some() {
+            (num(ph_.clone(), &h), num(ph_, &h))
+        } else {
+            (l, r)
+        };
+        let css = if t == b && l == r {
+            format!("{}px {}px", fmt_num(t), fmt_num(l))
+        } else {
+            let [t, r, b, l] = [t, r, b, l].map(fmt_num);
+            format!("{t}px {r}px {b}px {l}px")
+        };
         let mut edits = vec![
-            json!({ "type": "add", "path": format!("/nodes/{id}/styles/padding"), "value": format!("{}px {}px", fmt_num(v), fmt_num(h)) }),
+            json!({ "type": "add", "path": format!("/nodes/{id}/styles/padding"), "value": css }),
         ];
         for k in ["paddingTop", "paddingRight", "paddingBottom", "paddingLeft"] {
             if s.contains_key(k) {
@@ -1600,9 +1597,13 @@ fn typography(
         cx,
     );
     if let Some(n) = typed {
-        let v = (!n.trim().eq_ignore_ascii_case("auto") && !n.trim().is_empty())
-            .then(|| parse_value(&n));
-        ws.set(id, "lineHeight", v, cx);
+        let n = n.trim();
+        // A number, or one with a unit; "Auto" or nothing clears it, anything else changes nothing.
+        let number = n.starts_with(|c: char| c.is_ascii_digit() || c == '.');
+        if number || n.is_empty() || n.eq_ignore_ascii_case("auto") {
+            let v = number.then(|| crate::html::value("lineHeight", n));
+            ws.set(id, "lineHeight", v, cx);
+        }
     }
     let (ls_el, typed) = ws.input(
         &format!("{id}:ls"),
@@ -1676,11 +1677,12 @@ fn fill_section(
         .and_then(|v| v.as_str())
         .filter(|v| image.as_deref() != Some(*v))
         .map(String::from);
-    let grad = image.as_deref().and_then(canvas::Gradient::parse);
-    let url = image
-        .as_deref()
-        .and_then(canvas::image_url)
-        .map(String::from);
+    // The section edits the top layer; the ones under it are kept.
+    let mut layers = image.as_deref().map(canvas::split_args).unwrap_or_default();
+    let first = (!layers.is_empty()).then(|| layers.remove(0));
+    let under: String = layers.iter().map(|l| format!(", {l}")).collect();
+    let grad = first.and_then(canvas::Gradient::parse);
+    let url = first.and_then(canvas::image_url).map(String::from);
     let kind = match (&grad, &url, &solid) {
         (Some(g), _, _) if g.radial => "Radial",
         (Some(_), _, _) => "Linear",
@@ -1692,12 +1694,13 @@ fn fill_section(
     let (had_bg, had_img) = (has("background"), has("backgroundImage"));
     let path = |k: &str| format!("/nodes/{id}/styles/{k}");
     let (pbg, pimg) = (path("background"), path("backgroundImage"));
-    // The whole fill in one step: `bg` is the solid color, `img` the backgroundImage value.
+    // The whole fill in one step: `bg` is the solid color, `img` the top background image.
     let replace = move |bg: Option<String>, img: Option<String>| -> Vec<Value> {
         let one = |p: &str, had: bool, v: Option<String>| match v {
             Some(v) => Some(json!({ "type": "add", "path": p, "value": v })),
             None => had.then(|| json!({ "type": "remove", "path": p })),
         };
+        let img = img.map(|top| top + &under);
         [one(&pbg, had_bg, bg), one(&pimg, had_img, img)]
             .into_iter()
             .flatten()
@@ -1968,6 +1971,7 @@ fn component_section(ws: &mut Workspace, id: &str, cx: &mut Cx) -> Option<Div> {
         .map(|k| match k {
             "textValue" => "Text",
             "isVisible" => "Visibility",
+            "isLocked" => "Lock",
             _ => "Fill",
         })
         .collect();
@@ -2115,7 +2119,7 @@ fn export_section(ws: &mut Workspace, id: &str, cx: &mut Cx) -> impl IntoElement
             ws.with_tab(cx, |tab, _| {
                 let (_, ext, scale) = EXPORTS[tab.export_format];
                 let bytes = match ext {
-                    "png" => crate::render::screenshot(&tab.doc, &i, scale),
+                    "png" => crate::render::screenshot(&tab.doc, &i, scale, f32::INFINITY),
                     "svg" => crate::render::svg(&tab.doc, &i).map(String::into_bytes),
                     _ => Some(crate::render::html_page(&tab.doc, &i).into_bytes()),
                 };

@@ -216,16 +216,19 @@ fn attr<'a>(attrs: &'a [(String, String)], name: &str) -> Option<&'a str> {
 
 /// Text of an element whose content is only text and inline elements, with whitespace collapsed like HTML.
 fn inline_text(kids: &[Html]) -> Option<String> {
-    let mut s = String::new();
-    for k in kids {
-        match k {
-            Html::Text(t) => s.push_str(t),
-            Html::El { tag, kids, .. } if INLINE.contains(&tag.as_str()) => {
-                s.push_str(&format!(" {} ", inline_text(kids)?))
+    fn raw(kids: &[Html], s: &mut String) -> Option<()> {
+        for k in kids {
+            match k {
+                Html::Text(t) => s.push_str(t),
+                Html::El { tag, .. } if tag == "br" => s.push(' '),
+                Html::El { tag, kids, .. } if INLINE.contains(&tag.as_str()) => raw(kids, s)?,
+                Html::El { .. } => return None,
             }
-            Html::El { .. } => return None,
         }
+        Some(())
     }
+    let mut s = String::new();
+    raw(kids, &mut s)?;
     Some(s.split_whitespace().collect::<Vec<_>>().join(" "))
 }
 

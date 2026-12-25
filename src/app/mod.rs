@@ -18,7 +18,7 @@ use crate::geom::Pos2;
 use crate::{
     doc,
     editor::{
-        edit::start_editing,
+        edit::{finish_editing, start_editing},
         tab::{Align, Tab, Tool, clipboard},
     },
     files, server,
@@ -192,7 +192,6 @@ pub enum Side {
 pub struct Workspace {
     server: server::App,
     rt: tokio::runtime::Handle,
-    addr: String,
     tabs: Vec<Tab>,
     active: Option<usize>,
     show_left: bool,
@@ -210,6 +209,8 @@ pub struct Workspace {
     dash_glide: Option<(f32, std::time::Instant)>,
     /// The comment composer or thread open on the canvas.
     comment: Option<comments::Popover>,
+    /// The composer was open in the last frame.
+    was_writing: bool,
     /// The file and whether the Comment tool was on when its public link was last checked for comments.
     comments_checked: (String, bool),
     wake: server::Wake,
@@ -241,7 +242,6 @@ impl Workspace {
     pub fn new(
         server: server::App,
         rt: tokio::runtime::Handle,
-        addr: String,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -274,7 +274,6 @@ impl Workspace {
         let mut ws = Workspace {
             server,
             rt,
-            addr,
             tabs: vec![],
             active: None,
             show_left: true,
@@ -287,6 +286,7 @@ impl Workspace {
             dash_scroll: ScrollHandle::new(),
             dash_glide: None,
             comment: None,
+            was_writing: false,
             comments_checked: Default::default(),
             wake,
             painter: Rc::default(),
@@ -310,7 +310,15 @@ impl Workspace {
         if let Some(file) = start {
             ws.open(&file);
         }
+        // Text still being typed is saved however the app goes away: quit, or its window closed.
+        cx.on_app_quit(|ws, _| {
+            ws.finish_typing();
+            async {}
+        })
+        .detach();
+        cx.on_release(|ws, _| ws.finish_typing()).detach();
         if !cfg!(test) {
+            let entity = cx.weak_entity();
             let check = cx.background_executor().spawn(async {
                 update::available()
                     .filter(|r| update::is_newer(env!("CARGO_PKG_VERSION"), &r.version))
@@ -318,7 +326,7 @@ impl Workspace {
             window
                 .spawn(cx, async move |cx| {
                     if let Some(release) = check.await {
-                        let _ = cx.update(|window, cx| update::show(release, window, cx));
+                        let _ = cx.update(|window, cx| update::show(release, entity, window, cx));
                     }
                 })
                 .detach();
@@ -353,8 +361,17 @@ impl Workspace {
         self.open(&files::new_id());
     }
 
+    /// Save the text being typed in every open file.
+    fn finish_typing(&mut self) {
+        for t in &mut self.tabs {
+            finish_editing(t, &self.server);
+        }
+    }
+
     fn close(&mut self, i: usize) {
+        finish_editing(&mut self.tabs[i], &self.server);
         let t = self.tabs.remove(i);
+        self.agent.forget(&t.file);
         t.waker.abort();
         self.active = match self.active {
             Some(a) if a > i => Some(a - 1),
@@ -494,16 +511,14 @@ impl Workspace {
 
     fn nudge(&mut self, dx: f32, dy: f32, cx: &mut Context<Self>) {
         self.with_tab(cx, |tab, srv| {
-            let Some(s) = tab.selection.clone() else {
-                return;
-            };
-            let st = crate::canvas::styles(&tab.doc, &s);
-            if !tab.is_free(&s) {
-                return;
-            }
             let (k, d) = if dx != 0.0 { ("left", dx) } else { ("top", dy) };
-            let v = st.get(k).and_then(crate::canvas::num).unwrap_or(0.0) + d;
-            tab.set_style(srv, &s, k, Some(json!(v)));
+            let edits = tab.alignable().into_iter().map(|id| {
+                let st = crate::canvas::styles(&tab.doc, &id);
+                let v = st.get(k).and_then(crate::canvas::num).unwrap_or(0.0) + d;
+                json!({ "type": "add", "path": format!("/nodes/{id}/styles/{k}"), "value": v })
+            });
+            let edits = edits.collect();
+            tab.commit(srv, edits);
         });
     }
 
@@ -514,6 +529,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let editing = self.tab().is_some_and(|t| t.editing.is_some());
+        let writing = matches!(self.comment, Some(comments::Popover::New { .. }));
         let entity = cx.entity();
         let focus = self.canvas_focus.clone();
         div()
@@ -524,12 +540,13 @@ impl Workspace {
             .overflow_hidden()
             .track_focus(&self.canvas_focus)
             // Canvas shortcuts (V, H, T …) stay off while text is being typed: in place or in a comment.
-            .when(!editing && self.comment.is_none(), |d| {
-                d.key_context(CANVAS)
-            })
+            .when(!editing && !writing, |d| d.key_context(CANVAS))
             .on_key_down(cx.listener(|ws, e: &gpui_kit::KeyDownEvent, _, cx| {
                 if ws.edit_key(e, cx) {
                     cx.stop_propagation();
+                } else if e.keystroke.key == "escape" && ws.comment.is_some() {
+                    ws.comment = None;
+                    cx.notify();
                 } else if e.keystroke.key == "space" && !ws.canvas.space {
                     ws.canvas.space = true;
                     cx.notify();
@@ -559,13 +576,9 @@ impl Workspace {
                     }
                 })
             }))
-            .on_action(cx.listener(|ws, _: &Duplicate, _, cx| {
-                ws.with_tab(cx, |t, s| {
-                    if let Some(sel) = t.selection.clone() {
-                        t.duplicate(s, &sel)
-                    }
-                })
-            }))
+            .on_action(
+                cx.listener(|ws, _: &Duplicate, _, cx| ws.with_tab(cx, |t, s| t.duplicate(s))),
+            )
             .on_action(
                 cx.listener(|ws, _: &Delete, _, cx| ws.with_tab(cx, |t, s| t.delete_selected(s))),
             )
@@ -664,7 +677,7 @@ impl Workspace {
                         if tab.is_text(&s) {
                             start_editing(tab, &s);
                         } else if let Some(c) = doc::children(&tab.doc, &s).first() {
-                            tab.selection = Some(c.clone());
+                            tab.select(Some(c.clone()));
                         }
                     }
                 });
@@ -678,23 +691,14 @@ impl Workspace {
             .on_action(cx.listener(|ws, _: &NudgeRightBig, _, cx| ws.nudge(10.0, 0.0, cx)))
             .on_action(cx.listener(|ws, _: &NudgeUpBig, _, cx| ws.nudge(0.0, -10.0, cx)))
             .on_action(cx.listener(|ws, _: &NudgeDownBig, _, cx| ws.nudge(0.0, 10.0, cx)))
-            // PNG/JPG files dropped on the window become image layers where they land.
-            .on_drop(cx.listener(|ws, paths: &ExternalPaths, _, cx| {
-                let srv = ws.server.clone();
-                let Some(tab) = ws.tab_mut() else { return };
-                let mut at = tab
-                    .last_world
-                    .or(tab
-                        .screen_cam
-                        .zip(tab.canvas_rect)
-                        .map(|(c, r)| c.world(r.center())))
-                    .unwrap_or(Pos2::ZERO);
-                for p in paths.paths() {
-                    if std::fs::read(p).is_ok_and(|b| tab.add_image(&srv, &b, at)) {
-                        at += crate::geom::Vec2::splat(40.0);
-                    }
-                }
-                cx.notify();
+            // Image files dropped on the window become image layers where they land.
+            .on_drop(cx.listener(|ws, paths: &ExternalPaths, window, cx| {
+                let Some(tab) = ws.tab() else { return };
+                let at = tab.last_world.or(tab
+                    .screen_cam
+                    .zip(tab.canvas_rect)
+                    .map(|(c, r)| c.world(r.center())));
+                ws.add_files(paths.paths(), at.unwrap_or(Pos2::ZERO), window, cx);
             }))
             // A component dragged in from the Components tab: an instance where it's released.
             .on_drop(cx.listener(|ws, a: &left::AssetDrag, _, cx| {
@@ -715,7 +719,6 @@ impl Workspace {
 
     fn title_bar(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let entity = cx.entity();
-        let addr = self.addr.clone();
         let active = self.active;
         let mut bar = h_flex().gap_1().items_center().text_size(px(12.)).child(
             Button::new("menu")
@@ -724,7 +727,6 @@ impl Workspace {
                 .mr(px(4.))
                 .icon(IconName::Menu)
                 .dropdown_menu(move |menu, window, _| {
-                    let addr = addr.clone();
                     menu.item(PopupMenuItem::new("New file").on_click(window.listener_for(
                         &entity,
                         |ws, _, _, cx| {
@@ -743,9 +745,10 @@ impl Workspace {
                     )
                     .item(
                         PopupMenuItem::new("Copy MCP URL").on_click(move |_, window, cx| {
-                            cx.write_to_clipboard(ClipboardItem::new_string(format!(
-                                "http://{addr}/mcp"
-                            )));
+                            let Some(url) = connect::url() else {
+                                return window.push_notification(connect::NO_SERVER, cx);
+                            };
+                            cx.write_to_clipboard(ClipboardItem::new_string(url));
                             window.push_notification("MCP URL copied", cx);
                         }),
                     )
@@ -984,10 +987,12 @@ fn canvas_menu(
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let srv = self.server.clone();
         if let Some(tab) = self.tab_mut() {
-            tab.poll();
-            tab.poll_agent();
+            tab.poll(&srv);
+            tab.poll_agent(&srv);
         }
+        self.check_comment();
         if let Some(tab) = self.tab() {
             self.server.set_selection(&tab.file, tab.selected());
             let mut active = server::ACTIVE.lock().unwrap();
@@ -1037,7 +1042,10 @@ impl Render for Workspace {
                 .into_any_element()
         };
         // With a file open the canvas takes the keys, so its shortcuts work without clicking it first.
-        if window.focused(cx).is_none() || self.root_focus.is_focused(window) {
+        // A closed comment composer still holds the focus for a frame.
+        let writing = matches!(self.comment, Some(comments::Popover::New { .. }));
+        let closed = std::mem::replace(&mut self.was_writing, writing) && !writing;
+        if closed || window.focused(cx).is_none() || self.root_focus.is_focused(window) {
             let to = match self.active {
                 Some(_) => &self.canvas_focus,
                 None => &self.root_focus,
@@ -1616,7 +1624,7 @@ pub fn setup(cx: &mut App) {
     cx.bind_keys(key_bindings());
 }
 
-pub fn run(server: server::App, rt: tokio::runtime::Handle, addr: String) {
+pub fn run(server: server::App, rt: tokio::runtime::Handle) {
     launcher::install();
     gpui_kit::application().with_assets(Icons).run(move |cx| {
         setup(cx);
@@ -1629,7 +1637,7 @@ pub fn run(server: server::App, rt: tokio::runtime::Handle, addr: String) {
         };
         gpui_kit::open_window(options, cx, |window, cx| {
             window.set_window_title("marker");
-            cx.new(|cx| Workspace::new(server, rt, addr, window, cx))
+            cx.new(|cx| Workspace::new(server, rt, window, cx))
         })
         .expect("failed to open window");
     });

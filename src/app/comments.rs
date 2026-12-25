@@ -4,7 +4,7 @@
 //! x / y are offsets from that layer's top-left, so the pin moves with it; else world space.
 use super::Workspace;
 use crate::draw::{Align2, CornerRadius, Painter};
-use crate::editor::tab::Tab;
+use crate::editor::tab::{Tab, Tool};
 use crate::geom::{Color32, Pos2, Rect, Vec2};
 use crate::text::FontId;
 use gpui_kit::{
@@ -99,8 +99,9 @@ pub fn pin_at(t: &Tab, cam: crate::canvas::Cam, p: Pos2) -> Option<String> {
 
 /// What the Comment tool is showing at a spot: a new comment being written, or an existing thread.
 pub enum Popover {
-    /// `node`: the layer under the pointer when it was placed.
+    /// `on`: the file and page it's for. `node`: the layer under the pointer when it was placed.
     New {
+        on: (String, String),
         at: Pos2,
         node: Option<String>,
         input: Option<Entity<InputState>>,
@@ -109,11 +110,26 @@ pub enum Popover {
 }
 
 impl Workspace {
+    /// Forget the open comment once its page, or the tool that writes new ones, isn't in front any more.
+    pub(super) fn check_comment(&mut self) {
+        let keep = match (&self.comment, self.tab()) {
+            (Some(Popover::New { on, .. }), Some(t)) => {
+                t.tool == Tool::Comment && (&on.0, &on.1) == (&t.file, &t.page)
+            }
+            (Some(Popover::Open(id)), Some(t)) => open_on_page(t).iter().any(|c| c.0 == *id),
+            _ => false,
+        };
+        if !keep {
+            self.comment = None;
+        }
+    }
+
     fn post_comment(&mut self, cx: &mut Context<Self>) {
         let Some(Popover::New {
             at,
             node,
             input: Some(input),
+            ..
         }) = &self.comment
         else {
             return;
@@ -261,12 +277,6 @@ impl Workspace {
                 .on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| {
                     cx.stop_propagation()
                 })
-                .on_key_down(cx.listener(|ws, e: &gpui_kit::KeyDownEvent, _, cx| {
-                    if e.keystroke.key == "escape" {
-                        ws.comment = None;
-                        cx.notify();
-                    }
-                }))
                 .child(
                     h_flex()
                         .h(px(32.))

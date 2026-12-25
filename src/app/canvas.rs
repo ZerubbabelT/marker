@@ -253,7 +253,7 @@ impl Workspace {
 
     fn canvas_cursor(&self) -> CursorStyle {
         let Some(tab) = self.tab() else {
-            return super::cursor::ARROW;
+            return super::cursor::arrow();
         };
         let pan = self.canvas.space || tab.tool == Tool::Hand;
         if matches!(tab.drag, Some(Drag::Pan)) {
@@ -281,7 +281,7 @@ impl Workspace {
             (Some(_), _) => CursorStyle::ResizeUpDown,
             (None, Tool::Frame | Tool::Rect | Tool::Comment | Tool::Pen) => CursorStyle::Crosshair,
             (None, Tool::Text) => CursorStyle::IBeam,
-            _ => super::cursor::ARROW,
+            _ => super::cursor::arrow(),
         }
     }
 
@@ -760,6 +760,7 @@ impl Workspace {
         let srv = self.server.clone();
         let target = self.target_at(p, cmd(&m));
         let innermost = self.target_at(p, true);
+        self.comment = None; // a click elsewhere closes it
         let Some(tab) = self.tab_mut() else { return };
         let Some(sc) = tab.screen_cam else { return };
         let w = sc.world(p);
@@ -769,6 +770,7 @@ impl Workspace {
             self.comment = Some(match pin {
                 Some(id) => super::comments::Popover::Open(id),
                 None => super::comments::Popover::New {
+                    on: (tab.file.clone(), tab.page.clone()),
                     at: w,
                     node: innermost,
                     input: None,
@@ -787,6 +789,11 @@ impl Workspace {
                 tab.pen.push((w, Vec2::ZERO));
             }
             return;
+        }
+        if tab.tool != Tool::Select && tab.editing.is_some() {
+            // Emptied text goes away, so do this before looking for the frame under the pointer.
+            finish_editing(tab, &srv);
+            tab.ensure_layout();
         }
         let path = tab.layout.hit_path(&tab.doc, w);
         if count >= 2
@@ -809,7 +816,7 @@ impl Workspace {
                     if tab.is_text(&next) && path.len() == i + 2 {
                         start_editing(tab, &next);
                     } else {
-                        tab.selection = Some(next);
+                        tab.select(Some(next));
                     }
                 }
                 _ => {}
@@ -847,7 +854,6 @@ impl Workspace {
                 create_at(tab, &srv, &parent, tool, Rect::from_min_size(w, size));
             }
             Tool::Text => {
-                finish_editing(tab, &srv);
                 let parent = path
                     .iter()
                     .rev()

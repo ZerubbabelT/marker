@@ -782,7 +782,11 @@ pub fn color(s: &str, tokens: &Map<String, Value>) -> Option<Color32> {
         let v: Vec<f32> = args
             .split([',', ' ', '/'])
             .filter(|x| !x.is_empty())
-            .filter_map(|x| x.trim().parse().ok())
+            .enumerate()
+            .filter_map(|(i, x)| match x.strip_suffix('%') {
+                Some(p) => Some(p.parse::<f32>().ok()? / 100.0 * if i < 3 { 255.0 } else { 1.0 }),
+                None => x.parse().ok(),
+            })
             .collect();
         let a = v.get(3).copied().unwrap_or(1.0);
         return (v.len() >= 3).then(|| {
@@ -803,22 +807,34 @@ pub fn color(s: &str, tokens: &Map<String, Value>) -> Option<Color32> {
 
 // ---------- background images: gradients and url() ----------
 
-/// Split CSS arguments on top-level commas (not the ones inside `rgba(...)`).
-pub fn split_args(s: &str) -> Vec<&str> {
+/// Split CSS where `sep` holds, but not inside brackets like `rgba(...)`.
+fn split_top(s: &str, sep: fn(char) -> bool) -> Vec<&str> {
     let (mut out, mut depth, mut start) = (vec![], 0, 0);
     for (i, c) in s.char_indices() {
         match c {
             '(' => depth += 1,
             ')' => depth -= 1,
-            ',' if depth == 0 => {
+            c if depth == 0 && sep(c) => {
                 out.push(s[start..i].trim());
-                start = i + 1;
+                start = i + c.len_utf8();
             }
             _ => {}
         }
     }
     out.push(s[start..].trim());
     out
+}
+
+/// CSS arguments or layers: split on commas.
+pub fn split_args(s: &str) -> Vec<&str> {
+    split_top(s, |c| c == ',')
+}
+
+/// The words of a CSS shorthand: split on spaces.
+fn words(s: &str) -> impl Iterator<Item = &str> {
+    split_top(s, char::is_whitespace)
+        .into_iter()
+        .filter(|w| !w.is_empty())
 }
 
 /// `linear-gradient(...)` / `radial-gradient(...)`, the subset the Fill panel writes and reads.
@@ -1123,32 +1139,93 @@ pub fn hex(c: Color32) -> String {
     }
 }
 
-/// `border: 1px solid #000` → (width, color string).
+/// `border: 1px solid #000` → (width, color string). `none` is no width.
 pub fn border(v: &str) -> (f32, String) {
     let mut width = 1.0;
     let mut color = String::from("#000000");
-    for part in v.split_whitespace() {
+    for part in words(v) {
         if let Some(n) = num(&Value::String(part.into())) {
             width = n;
-        } else if !matches!(part, "solid" | "dashed" | "dotted" | "none") {
+        } else if matches!(part, "none" | "hidden") {
+            return (0.0, color);
+        } else if !matches!(part, "solid" | "dashed" | "dotted" | "double") {
             color = part.to_string();
         }
     }
     (width, color)
 }
 
-/// `box-shadow: x y blur spread color` → ([x, y, blur, spread], color string).
-pub fn shadow(v: &str) -> ([f32; 4], String) {
-    let mut nums = vec![];
-    let mut color = String::from("#00000040");
-    for part in v.split_whitespace().filter(|p| *p != "inset") {
-        match num(&Value::String(part.into())) {
-            Some(n) => nums.push(n),
-            None => color = part.to_string(),
-        }
+/// `old` with another width and color, keeping its line style.
+pub fn border_css(old: &str, width: f32, color: &str) -> String {
+    let style = words(old)
+        .find(|w| matches!(*w, "dashed" | "dotted" | "double"))
+        .unwrap_or("solid");
+    format!("{width}px {style} {color}")
+}
+
+/// One layer of a `box-shadow`: x, y, blur and spread, and its color.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Shadow {
+    pub nums: [f32; 4],
+    pub color: String,
+    pub inset: bool,
+}
+
+impl Shadow {
+    pub fn css(&self) -> String {
+        let [x, y, blur, spread] = self.nums;
+        let inset = if self.inset { "inset " } else { "" };
+        format!("{inset}{x}px {y}px {blur}px {spread}px {}", self.color)
     }
-    nums.resize(4, 0.0);
-    ([nums[0], nums[1], nums[2], nums[3]], color)
+
+    /// The layer as cast by a box at `rect` with corners `r`, in color `c`. None when nothing shows.
+    pub fn shape(&self, rect: Rect, r: CornerRadius, zoom: f32, c: Color32) -> Option<Shape> {
+        let [x, y, blur, spread] = self.nums.map(|n| n * zoom);
+        let grow = if self.inset { -spread } else { spread };
+        let mut at = rect.translate(Vec2::new(x, y)).expand(grow);
+        if at.width() <= 0.0 || at.height() <= 0.0 {
+            if !self.inset {
+                return None;
+            }
+            at = Rect::from_center_size(at.center(), Vec2::ZERO);
+        }
+        Some(Shape::Shadow {
+            rect: at,
+            // Square corners stay square, however wide the spread.
+            radius: CornerRadius::same(if r.nw > 0.0 {
+                (r.nw + grow).max(0.0)
+            } else {
+                0.0
+            }),
+            blur,
+            color: c,
+            inside: self.inset.then_some((rect, r)),
+        })
+    }
+}
+
+/// The layers of a `box-shadow`, topmost first.
+pub fn shadows(v: &str) -> Vec<Shadow> {
+    split_args(v)
+        .into_iter()
+        .filter(|l| !matches!(*l, "" | "none"))
+        .map(|layer| {
+            let (mut nums, mut color, mut inset) = (vec![], String::from("#00000040"), false);
+            for part in words(layer) {
+                match num(&Value::String(part.into())) {
+                    Some(n) => nums.push(n),
+                    None if part == "inset" => inset = true,
+                    None => color = part.to_string(),
+                }
+            }
+            nums.resize(4, 0.0);
+            Shadow {
+                nums: [nums[0], nums[1], nums[2], nums[3]],
+                color,
+                inset,
+            }
+        })
+        .collect()
 }
 
 pub fn weight(s: &Map<String, Value>) -> u32 {
@@ -1545,8 +1622,12 @@ fn replay(painter: &Painter, shapes: &[(Rect, Shape)], d: Vec2) {
 fn shift(shape: &mut Shape, d: Vec2) {
     match shape {
         Shape::Vec(v) => v.iter_mut().for_each(|s| shift(s, d)),
-        Shape::Rect { rect, .. } | Shape::Shadow { rect, .. } | Shape::Image { rect, .. } => {
-            *rect = rect.translate(d)
+        Shape::Rect { rect, .. } | Shape::Image { rect, .. } => *rect = rect.translate(d),
+        Shape::Shadow { rect, inside, .. } => {
+            *rect = rect.translate(d);
+            if let Some((r, _)) = inside {
+                *r = r.translate(d);
+            }
         }
         Shape::Circle { center, .. } => *center += d,
         Shape::Path { points, .. } => points.iter_mut().for_each(|p| *p += d),
@@ -1586,12 +1667,12 @@ fn draw_items(
 
 /// Map a painted shape through `m`. Quads become polygons; text turns with it (it can't mirror);
 /// images and blurred shadows only move. ponytail: rotated clips stay axis-aligned.
-fn transform_shape(shape: &mut Shape, m: &Xf) {
+pub fn transform_shape(shape: &mut Shape, m: &Xf) {
     match shape {
         Shape::Vec(v) => v.iter_mut().for_each(|s| transform_shape(s, m)),
         Shape::Shadow { rect, .. } | Shape::Image { rect, .. } => {
             let c = rect.center();
-            *rect = rect.translate(m.apply(c) - c);
+            shift(shape, m.apply(c) - c);
         }
         Shape::Rect {
             rect,
@@ -1668,6 +1749,56 @@ fn rounded_rect_points(r: Rect, cr: CornerRadius) -> Vec<Pos2> {
     pts
 }
 
+/// A Path layer's shapes: its viewBox stretched over `rect`, filled and stroked like SVG. None for other layers.
+pub fn path_shapes(
+    it: &Item,
+    node: &Value,
+    rect: Rect,
+    zoom: f32,
+    tokens: &Map<String, Value>,
+) -> Vec<Shape> {
+    let Some(d) = node["pathData"].as_str() else {
+        return vec![];
+    };
+    let col = |k: &str| {
+        let c = it.styles.get(k).and_then(|v| v.as_str())?;
+        Some(color(c, tokens)?.gamma_multiply(it.opacity))
+    };
+    let vb: Vec<f32> = node["viewBox"]
+        .as_str()
+        .unwrap_or("")
+        .split_whitespace()
+        .filter_map(|v| v.parse().ok())
+        .collect();
+    let (vw, vh) = match vb[..] {
+        [_, _, w, h] if w > 0.0 && h > 0.0 => (w, h),
+        _ => (it.rect.width().max(1.0), it.rect.height().max(1.0)),
+    };
+    let map = |q: Pos2| {
+        Pos2::new(
+            rect.min.x + q.x * rect.width() / vw,
+            rect.min.y + q.y * rect.height() / vh,
+        )
+    };
+    let width = it.styles.get("strokeWidth").and_then(num).unwrap_or(1.0) * zoom;
+    let mut out = vec![];
+    for (pts, closed) in path_points(d) {
+        let pts: Vec<Pos2> = pts.into_iter().map(map).collect();
+        if closed && let Some(f) = col("fill") {
+            out.push(Shape::convex_polygon(pts.clone(), f, Stroke::NONE));
+        }
+        if let Some(c) = col("stroke") {
+            let stroke = Stroke::new(width, c);
+            out.push(if closed {
+                Shape::closed_line(pts, stroke)
+            } else {
+                Shape::line(pts, stroke)
+            });
+        }
+    }
+    out
+}
+
 fn paint_item(
     painter: &Painter,
     doc: &Value,
@@ -1687,57 +1818,22 @@ fn paint_item(
                 .and_then(|c| color(c, tokens))
                 .map(|c| c.gamma_multiply(it.opacity))
         };
-        if let Some(sh) = s.get("boxShadow").and_then(|v| v.as_str()) {
-            let ([x, y, blur, spread], c) = shadow(sh);
-            if let Some(c) = color(&c, tokens) {
-                let z = cam.zoom;
-                p.add(Shape::Shadow {
-                    rect: rect.translate(Vec2::new(x * z, y * z)).expand(spread * z),
-                    radius: CornerRadius::same(r.nw + spread * z),
-                    blur: blur * z,
-                    color: c.gamma_multiply(it.opacity),
-                });
-            }
-        }
+        let layers = s.get("boxShadow").and_then(|v| v.as_str()).map(shadows);
+        let paint_shadows = |inset: bool| {
+            let of_kind = layers.iter().flatten().rev().filter(|l| l.inset == inset);
+            p.extend(of_kind.filter_map(|l| {
+                let c = color(&l.color, tokens)?.gamma_multiply(it.opacity);
+                l.shape(rect, r, cam.zoom, c)
+            }));
+        };
+        paint_shadows(false);
         if let Some(bg) = col("background").or_else(|| col("backgroundColor")) {
             p.rect_filled(rect, r, bg);
         }
         let node = &doc["nodes"][it.id.as_str()];
-        if let Some(d) = node["pathData"].as_str() {
-            // A Path layer: its viewBox stretched over the layer, filled and stroked like SVG.
-            let vb: Vec<f32> = node["viewBox"]
-                .as_str()
-                .unwrap_or("")
-                .split_whitespace()
-                .filter_map(|v| v.parse().ok())
-                .collect();
-            let (vw, vh) = match vb[..] {
-                [_, _, w, h] if w > 0.0 && h > 0.0 => (w, h),
-                _ => (it.rect.width().max(1.0), it.rect.height().max(1.0)),
-            };
-            let map = |q: Pos2| {
-                Pos2::new(
-                    rect.min.x + q.x * rect.width() / vw,
-                    rect.min.y + q.y * rect.height() / vh,
-                )
-            };
-            let width = s.get("strokeWidth").and_then(num).unwrap_or(1.0) * cam.zoom;
-            for (pts, closed) in path_points(d) {
-                let pts: Vec<Pos2> = pts.into_iter().map(map).collect();
-                if closed && let Some(f) = col("fill") {
-                    p.add(Shape::convex_polygon(pts.clone(), f, Stroke::NONE));
-                }
-                if let Some(c) = col("stroke") {
-                    let stroke = Stroke::new(width, c);
-                    p.add(if closed {
-                        Shape::closed_line(pts, stroke)
-                    } else {
-                        Shape::line(pts, stroke)
-                    });
-                }
-            }
-        }
+        p.extend(path_shapes(it, node, rect, cam.zoom, tokens));
         paint_background_image(&p, s, rect, r, tokens, it.opacity);
+        paint_shadows(true);
         if let Some(text) = doc["nodes"][it.id.as_str()]["textValue"].as_str()
             && hide_text != Some(it.id.as_str())
         {
@@ -2111,10 +2207,23 @@ mod tests {
         );
         assert_eq!(hex(Color32::from_rgb(31, 61, 38)), "#1F3D26");
         assert_eq!(border("2px solid #123456"), (2.0, "#123456".into()));
+        assert_eq!(border("none").0, 0.0);
         assert_eq!(
-            shadow("0px 4px 16px 0px #00000040"),
-            ([0.0, 4.0, 16.0, 0.0], "#00000040".into())
+            border_css("1px dashed rgba(0, 0, 0, 0.1)", 2.5, "#fff"),
+            "2.5px dashed #fff"
         );
+        assert_eq!(
+            border("1px solid rgba(0, 0, 0, 0.1)").1,
+            "rgba(0, 0, 0, 0.1)"
+        );
+        let two = "0px 1px 2px 0px rgba(0, 0, 0, 0.1), inset 0px 4px 16px -1px #00000040";
+        let layers = shadows(two);
+        assert_eq!(layers[0].color, "rgba(0, 0, 0, 0.1)");
+        assert!(layers[1].inset && layers[1].nums == [0.0, 4.0, 16.0, -1.0]);
+        let back: Vec<_> = layers.iter().map(Shadow::css).collect();
+        assert_eq!(back.join(", "), two);
+        assert!(shadows("none").is_empty());
+        assert_eq!(color("rgb(0 0 0 / 10%)", t), color("rgba(0, 0, 0, 0.1)", t));
         let s = json!({ "padding": "8px 16px", "paddingLeft": 2 });
         assert_eq!(padding(s.as_object().unwrap()), [8.0, 16.0, 8.0, 2.0]);
     }

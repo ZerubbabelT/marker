@@ -310,7 +310,7 @@ impl Tab {
     }
 
     /// Pull in edits, and the agent's cursor, from other clients.
-    pub fn poll(&mut self) {
+    pub fn poll(&mut self, srv: &server::App) {
         let done: Vec<String> = self
             .working
             .keys()
@@ -323,7 +323,12 @@ impl Tab {
         loop {
             let (from, msg) = match self.rx.try_recv() {
                 Ok(m) => m,
-                Err(TryRecvError::Lagged(_)) => continue,
+                // Too far behind, and the missed edits are gone: take the document as it is now.
+                Err(TryRecvError::Lagged(_)) => {
+                    (self.client, self.doc, self.rx) = srv.join(&self.file);
+                    self.changed();
+                    continue;
+                }
                 Err(_) => break,
             };
             if from == self.client {
@@ -488,7 +493,7 @@ impl Tab {
     }
 
     /// Pick up the agent's progress; when its turn ends, everything it changed becomes one undo step.
-    pub fn poll_agent(&mut self) {
+    pub fn poll_agent(&mut self, srv: &server::App) {
         let mut done = false;
         for c in &mut self.chats {
             done |= c.poll(); // every chat, not just the first that finished
@@ -496,7 +501,7 @@ impl Tab {
         if !done {
             return;
         }
-        self.poll(); // edits applied before the turn ended are already queued
+        self.poll(srv); // edits applied before the turn ended are already queued
         let Some((base, edits)) = self.agent_turn.take() else {
             return;
         };
@@ -624,7 +629,21 @@ impl Tab {
         self.set_selected(all);
     }
 
-    /// The selected layers `align` can move.
+    /// Where a layer is on the page. A hidden one isn't laid out: its own left / top inside its parent.
+    fn world_rect(&self, id: &str) -> Rect {
+        self.layout.rect(id).unwrap_or_else(|| {
+            let st = canvas::styles(&self.doc, id);
+            let px = |k: &str| st.get(k).and_then(canvas::num).unwrap_or(0.0);
+            let parent = canvas::parent_of(&self.doc, id).filter(|p| *p != self.page);
+            let base = parent.map_or(Pos2::ZERO, |p| self.world_rect(&p).min);
+            Rect::from_min_size(
+                base + Vec2::new(px("left"), px("top")),
+                Vec2::new(px("width"), px("height")),
+            )
+        })
+    }
+
+    /// The selected layers `align` and the arrow keys can move.
     pub fn alignable(&self) -> Vec<String> {
         let mut ids = self.top_selected();
         ids.retain(|id| self.is_free(id));
@@ -713,7 +732,7 @@ impl Tab {
         edits[0]["value"]["label"] = json!(label);
         self.commit(srv, edits);
         self.expanded.insert(parent.to_string());
-        self.selection = Some(id.clone());
+        self.select(Some(id.clone()));
         id
     }
 
@@ -764,7 +783,7 @@ impl Tab {
         ));
         self.commit(srv, edits);
         self.expanded.insert(parent);
-        self.selection = Some(id);
+        self.select(Some(id));
         self.tool = Tool::Select;
     }
 
@@ -858,36 +877,34 @@ impl Tab {
         self.commit(srv, edits);
     }
 
-    /// Copy a subtree right after the original (artboards are placed beside it).
-    pub fn duplicate(&mut self, srv: &server::App, id: &str) {
-        let Some(parent) = canvas::parent_of(&self.doc, id) else {
-            return;
-        };
-        let sibs = doc::children(&self.doc, &parent);
-        let key = |n: &str| {
-            self.doc["nodeRelationships"][n]
-                .as_str()
-                .and_then(|r| r.split_once(doc::SEP))
-                .map(|r| r.1.to_string())
-        };
-        let pos = sibs.iter().position(|s| s == id).unwrap_or(0);
-        let after = key(id);
-        let before = sibs.get(pos + 1).and_then(|s| key(s));
-        let mut edits = vec![];
+    /// Copy each selected subtree right after the original (artboards go beside them all).
+    pub fn duplicate(&mut self, srv: &server::App) {
         let src = self.doc.clone();
-        let new_root = self.copy_subtree(
-            &src,
-            id,
-            &parent,
-            doc::key_between(after.as_deref(), before.as_deref()),
-            &mut edits,
-        );
-        if self.is_root(id) {
-            let r = self.layout.rect(id).unwrap_or(Rect::ZERO);
-            edits[0]["value"]["styles"]["left"] = json!((r.right() + 80.0).round());
+        let ids = self.top_selected();
+        let rects = ids.iter().filter_map(|id| self.layout.rect(id));
+        let beside = rects
+            .reduce(|a, b| a.union(b))
+            .map_or(0.0, |all| all.width() + 80.0);
+        let (mut edits, mut copies) = (vec![], vec![]);
+        for id in &ids {
+            let Some(parent) = canvas::parent_of(&src, id) else {
+                continue;
+            };
+            let sibs = doc::children(&src, &parent);
+            let next = sibs.iter().skip_while(|s| *s != id).nth(1);
+            let key = doc::key_between(
+                self.sort_key(id).as_deref(),
+                next.and_then(|n| self.sort_key(n)).as_deref(),
+            );
+            let first = edits.len();
+            copies.push(self.copy_subtree(&src, id, &parent, key, &mut edits));
+            if self.is_root(id) {
+                let left = self.world_rect(id).left() + beside;
+                edits[first]["value"]["styles"]["left"] = json!(left.round());
+            }
         }
         self.commit(srv, edits);
-        self.selection = Some(new_root);
+        self.set_selected(copies);
     }
 
     pub fn copy_subtree(
@@ -983,12 +1000,28 @@ impl Tab {
             json!({ "type": "add", "path": format!("/theme/tokens/{new}"), "value": self.doc["theme"]["tokens"][old] }),
         ];
         let (a, b) = (format!("var(--{old})"), format!("var(--{old},"));
+        let renamed = |v: &Value| {
+            let s = v.as_str().filter(|s| s.contains(&a) || s.contains(&b))?;
+            Some(
+                s.replace(&a, &format!("var(--{new})"))
+                    .replace(&b, &format!("var(--{new},")),
+            )
+        };
+        for (i, p) in self.doc["pages"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .enumerate()
+        {
+            if let Some(s) = renamed(&p["canvasColor"]) {
+                edits.push(
+                    json!({ "type": "add", "path": format!("/pages/{i}/canvasColor"), "value": s }),
+                );
+            }
+        }
         for (id, n) in self.doc["nodes"].as_object().into_iter().flatten() {
             for (k, v) in n["styles"].as_object().into_iter().flatten() {
-                if let Some(s) = v.as_str().filter(|s| s.contains(&a) || s.contains(&b)) {
-                    let s = s
-                        .replace(&a, &format!("var(--{new})"))
-                        .replace(&b, &format!("var(--{new},"));
+                if let Some(s) = renamed(v) {
                     edits.push(json!({ "type": "add", "path": format!("/nodes/{id}/styles/{k}"), "value": s }));
                 }
             }
@@ -1136,12 +1169,11 @@ impl Tab {
             stack.extend(doc::children(&self.doc, &id));
         }
         for r in &roots {
-            if let Some(rc) = self.layout.rect(r) {
-                rects.insert(
-                    r.clone(),
-                    json!([rc.min.x, rc.min.y, rc.width(), rc.height()]),
-                );
-            }
+            let rc = self.world_rect(r);
+            rects.insert(
+                r.clone(),
+                json!([rc.min.x, rc.min.y, rc.width(), rc.height()]),
+            );
         }
         Some(
             json!({ "markerClip": 1, "roots": roots, "nodes": nodes, "nodeRelationships": rels, "rects": rects }),
@@ -1224,6 +1256,22 @@ impl Tab {
         let Some(c) = self.clip() else { return false };
         *CLIPBOARD.lock().unwrap() = Some(c);
         true
+    }
+
+    /// Place an image file (PNG, JPG or SVG) with its top-left at `at`. False if it isn't one.
+    pub fn add_file(&mut self, srv: &server::App, path: &std::path::Path, at: Pos2) -> bool {
+        let Ok(bytes) = std::fs::read(path) else {
+            return false;
+        };
+        let svg = path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("svg"));
+        let label = path.file_stem().and_then(|s| s.to_str()).unwrap_or("SVG");
+        if svg {
+            self.add_svg(srv, &bytes, at, label)
+        } else {
+            self.add_image(srv, &bytes, at)
+        }
     }
 
     /// Save a PNG/JPG as an asset of this file and add an image layer with its top-left at `at` (world),
@@ -1460,7 +1508,7 @@ impl Tab {
             .iter()
             .filter_map(|id| self.layout.rect(id))
             .reduce(|a, b| a.union(b))
-            .unwrap_or(Rect::ZERO);
+            .unwrap_or_else(|| self.world_rect(first));
         let w = self.new_id();
         let mut styles = Map::new();
         if free {
@@ -1504,7 +1552,7 @@ impl Tab {
             edits.push(json!({ "type": "add", "path": format!("/nodeRelationships/{id}"), "value": format!("{w}{}{k}", doc::SEP) }));
             last = Some(k);
             if free {
-                let r = self.layout.rect(id).unwrap_or(Rect::ZERO);
+                let r = self.world_rect(id);
                 for (k, v) in [
                     ("position", json!("absolute")),
                     ("left", json!((r.min.x - bounds.min.x).round())),
@@ -1560,7 +1608,7 @@ impl Tab {
                     edits.push(json!({ "type": "remove", "path": path(p) }));
                 }
             } else {
-                let r = self.layout.rect(k).unwrap_or(Rect::ZERO);
+                let r = self.world_rect(k);
                 edits.push(json!({ "type": "add", "path": path("left"), "value": (r.min.x - base.x).round() }));
                 edits.push(json!({ "type": "add", "path": path("top"), "value": (r.min.y - base.y).round() }));
                 if on_page {
