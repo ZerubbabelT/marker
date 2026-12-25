@@ -280,6 +280,9 @@ impl RenderOnce for Slider {
                 })
         };
 
+        // marker: a slider given its own background (the colour picker's) gets no film over it.
+        let film = |v: f32| gpui::white().opacity(if self.style.background.is_none() { v } else { 0. });
+
         BaseSlider::new(&self.state)
             .axis(axis)
             .disabled(self.disabled)
@@ -313,7 +316,7 @@ impl RenderOnce for Slider {
                                     .top(px(6.))
                                     .h(px(12.))
                                     .rounded(px(6.))
-                                    .bg(gpui::white().opacity(0.1)),
+                                    .bg(film(0.1)),
                             )
                     })
                     .when(axis.is_vertical(), |this| {
@@ -339,7 +342,7 @@ impl RenderOnce for Slider {
                                             .left(px(-10.))
                                             .right(bar_end)
                                             .rounded_l(px(6.))
-                                            .bg(gpui::white().opacity(0.25))
+                                            .bg(film(0.25))
                                     })
                                     .when(axis.is_vertical(), |this| {
                                         this.w_full()

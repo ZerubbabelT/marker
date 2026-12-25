@@ -729,7 +729,9 @@ fn paint_line(
                 };
 
                 let content_mask = window.content_mask();
-                if max_glyph_bounds.intersects(&content_mask.bounds) {
+                // marker: a turned glyph isn't where its bounds say; the scene drops the ones off screen.
+                let turned = window.glyph_transform != crate::TransformationMatrix::unit();
+                if turned || max_glyph_bounds.intersects(&content_mask.bounds) {
                     let vertical_offset = point(px(0.0), glyph.position.y);
                     if glyph.is_emoji {
                         window.paint_emoji(

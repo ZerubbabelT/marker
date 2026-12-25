@@ -268,7 +268,9 @@ pub struct X11WindowState {
     pub(crate) counter_id: sync::Counter,
     pub(crate) last_sync_counter: Option<sync::Int64>,
     bounds: Bounds<Pixels>,
+    /// marker: the display's scale times the UI zoom, and the display's alone.
     scale_factor: f32,
+    display_scale: f32,
     /// Taken when the window is dropped. Its GPU objects use the X connection, so they mustn't
     /// outlive the window, which a display mode switch relies on.
     renderer: Option<WgpuRenderer>,
@@ -824,6 +826,8 @@ impl X11WindowState {
             }
 
             let display = Rc::new(X11Display::new(xcb, scale_factor, x_screen_index)?);
+            let display_scale = scale_factor;
+            let scale_factor = display_scale * crate::linux::ui_zoom();
 
             Ok(Self {
                 parent,
@@ -836,6 +840,7 @@ impl X11WindowState {
                 visual_id: visual.id,
                 bounds: bounds.to_pixels(scale_factor),
                 scale_factor,
+                display_scale,
                 renderer: Some(renderer),
                 atoms: *atoms,
                 input_handler: None,
@@ -1181,7 +1186,25 @@ impl X11WindowStatePtr {
         }
     }
 
+    /// marker: after a UI zoom the same window holds more or fewer logical pixels.
+    fn apply_ui_zoom(&self) {
+        let mut state = self.state.borrow_mut();
+        let scale = state.display_scale * crate::linux::ui_zoom();
+        if scale == state.scale_factor {
+            return;
+        }
+        let k = state.scale_factor / scale;
+        state.bounds = state.bounds.map(|v| v * k);
+        state.scale_factor = scale;
+        let size = state.content_size();
+        drop(state);
+        if let Some(fun) = &mut self.callbacks.borrow_mut().resize {
+            fun(size, scale)
+        }
+    }
+
     pub fn refresh(&self, mut request_frame_options: RequestFrameOptions) {
+        self.apply_ui_zoom();
         let callback = self.callbacks.borrow_mut().request_frame.take();
         if let Some(mut fun) = callback {
             // Expose events can present a frame before the refresh timer runs,
