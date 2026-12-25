@@ -87,7 +87,7 @@ impl Scene {
     pub fn insert_primitive(&mut self, primitive: impl Into<Primitive>) {
         let mut primitive = primitive.into();
         let clipped_bounds = primitive
-            .bounds()
+            .painted_bounds()
             .intersect(&primitive.content_mask().bounds);
 
         if clipped_bounds.is_empty() {
@@ -702,6 +702,31 @@ impl TransformationMatrix {
 impl Default for TransformationMatrix {
     fn default() -> Self {
         Self::unit()
+    }
+}
+
+impl Primitive {
+    /// marker: where the primitive shows on screen: a turned glyph's box, not the one before turning.
+    fn painted_bounds(&self) -> Bounds<ScaledPixels> {
+        let (bounds, m) = match self {
+            Primitive::MonochromeSprite(s) => (s.bounds, s.transformation),
+            Primitive::SubpixelSprite(s) => (s.bounds, s.transformation),
+            _ => return *self.bounds(),
+        };
+        if m == TransformationMatrix::unit() {
+            return bounds;
+        }
+        let corners = [
+            bounds.origin,
+            bounds.top_right(),
+            bounds.bottom_left(),
+            bounds.bottom_right(),
+        ]
+        .map(|p| m.apply(p.map(|v| Pixels(v.0))).map(|v| ScaledPixels(v.0)));
+        let (first, rest) = (corners[0], &corners[1..]);
+        let min = rest.iter().fold(first, |a, b| a.min(b));
+        let max = rest.iter().fold(first, |a, b| a.max(b));
+        Bounds::from_corners(min, max)
     }
 }
 

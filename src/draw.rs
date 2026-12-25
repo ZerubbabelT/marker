@@ -94,12 +94,14 @@ pub enum Shape {
         stroke: Stroke,
         kind: StrokeKind,
     },
-    /// A blurred box shadow under `rect` (already offset and spread).
+    /// A blurred box shadow shaped like `rect` (already offset and spread). An inner shadow falls inside
+    /// the box `inside` instead, everywhere but on `rect`.
     Shadow {
         rect: Rect,
         radius: CornerRadius,
         blur: f32,
         color: Color32,
+        inside: Option<(Rect, CornerRadius)>,
     },
     /// The `uv` part (0..1) of `image` stretched over `rect`, clipped to its corners.
     Image {
@@ -404,7 +406,7 @@ pub fn to_svg(shapes: &[(Rect, Shape)], size: Vec2) -> String {
     let mut images: HashMap<String, String> = HashMap::new();
     for (clip, s) in shapes {
         let mut g = String::new();
-        shape_svg(s, &mut g, &mut defs, &mut k, &mut images);
+        shape_svg(s, "", &mut g, &mut defs, &mut k, &mut images);
         if g.is_empty() {
             continue;
         }
@@ -430,15 +432,17 @@ pub fn to_svg(shapes: &[(Rect, Shape)], size: Vec2) -> String {
     )
 }
 
-fn shape_svg(
+/// Appends one shape to the SVG body `g`. `pre` starts the ids it adds to `defs`.
+pub fn shape_svg(
     s: &Shape,
+    pre: &str,
     g: &mut String,
     defs: &mut String,
     k: &mut usize,
     images: &mut HashMap<String, String>,
 ) {
     match s {
-        Shape::Vec(v) => v.iter().for_each(|s| shape_svg(s, g, defs, k, images)),
+        Shape::Vec(v) => v.iter().for_each(|s| shape_svg(s, pre, g, defs, k, images)),
         Shape::Rect {
             rect,
             radius,
@@ -471,17 +475,38 @@ fn shape_svg(
             radius,
             blur,
             color,
+            inside,
         } => {
             *k += 1;
+            // Blur reaches 3 standard deviations (half the CSS blur each) past the edge.
+            let reach = blur * 1.5 + 1.0;
+            let mut area = rect.expand(reach);
+            let mut d = rrect(*rect, *radius);
+            if let Some((r, corners)) = inside {
+                let around = area.union(r.expand(reach));
+                d = rrect(around, 0.0.into()) + &d;
+                area = around.expand(reach);
+                *defs += &format!(
+                    r#"<clipPath id="{pre}i{k}"><path d="{}"/></clipPath>"#,
+                    rrect(*r, *corners)
+                );
+                *g += &format!(r#"<g clip-path="url(#{pre}i{k})">"#);
+            }
             *defs += &format!(
-                r#"<filter id="s{k}" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="{}"/></filter>"#,
+                r#"<filter id="{pre}s{k}" filterUnits="userSpaceOnUse" x="{}" y="{}" width="{}" height="{}"><feGaussianBlur stdDeviation="{}"/></filter>"#,
+                n(area.min.x),
+                n(area.min.y),
+                n(area.width()),
+                n(area.height()),
                 n(blur / 2.0)
             );
             *g += &format!(
-                r#"<path d="{}" {} filter="url(#s{k})"/>"#,
-                rrect(*rect, *radius),
+                r#"<path d="{d}" fill-rule="evenodd" {} filter="url(#{pre}s{k})"/>"#,
                 paint_attr("fill", *color)
             );
+            if inside.is_some() {
+                *g += "</g>";
+            }
         }
         Shape::Image {
             rect,
@@ -497,11 +522,11 @@ fn shape_svg(
                 .or_insert_with(|| png_uri(&image.rgba));
             *k += 1;
             *defs += &format!(
-                r#"<clipPath id="i{k}"><path d="{}"/></clipPath>"#,
+                r#"<clipPath id="{pre}i{k}"><path d="{}"/></clipPath>"#,
                 rrect(*rect, *radius)
             );
             *g += &format!(
-                r#"<image x="{}" y="{}" width="{}" height="{}" preserveAspectRatio="none" href="{uri}" clip-path="url(#i{k})" opacity="{}"/>"#,
+                r#"<image x="{}" y="{}" width="{}" height="{}" preserveAspectRatio="none" href="{uri}" clip-path="url(#{pre}i{k})" opacity="{}"/>"#,
                 n(min.x),
                 n(min.y),
                 n(full.x),

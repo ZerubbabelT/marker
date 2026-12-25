@@ -1,6 +1,6 @@
 //! Offscreen rendering without a window or GPU (MCP `get_screenshot`, `get_computed_styles`, exports): the canvas
 //! is laid out and painted exactly as on screen, then rasterized with resvg.
-use crate::draw::{Painter, esc, paint_attr};
+use crate::draw::{Painter, Shape, esc, paint_attr, shape_svg};
 use crate::geom::{Pos2, Rect, Vec2};
 use crate::text::Align;
 use crate::{
@@ -8,6 +8,7 @@ use crate::{
     doc,
 };
 use serde_json::Value;
+use std::collections::HashMap;
 
 /// The page a node is on.
 pub fn page_of(doc: &Value, id: &str) -> String {
@@ -23,11 +24,21 @@ pub fn layout(doc: &Value, id: &str) -> PageLayout {
     canvas::layout_page(doc, &page_of(doc, id))
 }
 
-/// PNG of node `id` and its subtree at `scale` (transparent where it paints nothing). None if it isn't on a page.
-pub fn screenshot(doc: &Value, id: &str, scale: f32) -> Option<Vec<u8>> {
+/// The box around node `id` as it shows, turned if it's rotated.
+pub fn bounds(layout: &PageLayout, id: &str) -> Option<Rect> {
+    let cam = Cam {
+        origin: Vec2::ZERO,
+        zoom: 1.0,
+    };
+    Some(Rect::from_points(&layout.corners(id, cam)?))
+}
+
+/// PNG of node `id` and its subtree at `scale` (transparent where it paints nothing), or smaller if a side
+/// would be longer than `max` pixels. None if it isn't on a page.
+pub fn screenshot(doc: &Value, id: &str, scale: f32, max: f32) -> Option<Vec<u8>> {
     let sub = doc::subtree(doc, id);
     let mut layout = layout(doc, id);
-    let r = layout.rect(id)?;
+    let r = bounds(&layout, id)?;
     // Only this subtree, never a sibling that happens to overlap it.
     layout.items.retain(|it| sub.contains(&it.id));
     layout.index = layout
@@ -36,10 +47,11 @@ pub fn screenshot(doc: &Value, id: &str, scale: f32) -> Option<Vec<u8>> {
         .enumerate()
         .map(|(i, it)| (it.id.clone(), i))
         .collect();
-    let s = (r.size() * scale)
-        .round()
-        .max(Vec2::splat(1.0))
-        .min(Vec2::splat(4096.0));
+    // 64 megapixels already take 256 MB to draw.
+    let scale = scale
+        .min(max / r.width().max(r.height()))
+        .min((64e6 / (r.width() * r.height())).sqrt());
+    let s = (r.size() * scale).round().max(Vec2::splat(1.0));
     let painter = Painter::new(Rect::from_min_size(Pos2::ZERO, s));
     canvas::paint(
         &painter,
@@ -86,7 +98,7 @@ pub fn svg(doc: &Value, id: &str) -> Option<String> {
     {
         {
             let layout = layout(doc, id);
-            let root = layout.rect(id)?;
+            let root = bounds(&layout, id)?;
             let tokens = canvas::tokens(doc);
             let (mut defs, mut body, mut k) = (String::new(), String::new(), 0);
             for it in layout.items.iter().filter(|it| sub.contains(&it.id)) {
@@ -110,23 +122,37 @@ pub fn svg(doc: &Value, id: &str) -> Option<String> {
                 };
                 let col = |v: &str| canvas::color(v, &tokens).map(|c| c.gamma_multiply(it.opacity));
                 let mut g = String::new();
-                if let Some(c) = s.get("boxShadow").and_then(|v| v.as_str()) {
-                    let ([x, y, blur, _], c) = canvas::shadow(c);
-                    if let Some(c) = col(&c) {
-                        k += 1;
-                        defs += &format!(
-                            r#"<filter id="{pre}s{k}" x="-50%" y="-50%" width="200%" height="200%"><feDropShadow dx="{}" dy="{}" stdDeviation="{}" {}/></filter>"#,
-                            n(x),
-                            n(y),
-                            n(blur / 2.0),
-                            paint_attr("flood-color", c)
-                        );
-                        g += &format!(
-                            r#"<rect {} fill="black" filter="url(#{pre}s{k})"/>"#,
-                            shape(r, rad)
+                // The layer's rotation and flips, in the export's coordinates.
+                let turned = canvas::Xf {
+                    e: it.xf.apply(root.min).x - root.min.x,
+                    f: it.xf.apply(root.min).y - root.min.y,
+                    ..it.xf
+                };
+                let turn = |g: &mut String| {
+                    if it.xf != canvas::Xf::ID && !g.is_empty() {
+                        let canvas::Xf { a, b, c, d, e, f } = turned;
+                        *g = format!(
+                            r#"<g transform="matrix({a} {b} {c} {d} {} {})">{g}</g>"#,
+                            n(e),
+                            n(f)
                         );
                     }
-                }
+                };
+                let layers = s
+                    .get("boxShadow")
+                    .and_then(|v| v.as_str())
+                    .map(canvas::shadows);
+                let add_shadows =
+                    |inset: bool, g: &mut String, defs: &mut String, k: &mut usize| {
+                        for l in layers.iter().flatten().rev().filter(|l| l.inset == inset) {
+                            if let Some(s) =
+                                col(&l.color).and_then(|c| l.shape(r, rad.into(), 1.0, c))
+                            {
+                                shape_svg(&s, &pre, g, defs, k, &mut HashMap::new());
+                            }
+                        }
+                    };
+                add_shadows(false, &mut g, &mut defs, &mut k);
                 if let Some(c) = s
                     .get("background")
                     .or(s.get("backgroundColor"))
@@ -134,6 +160,10 @@ pub fn svg(doc: &Value, id: &str) -> Option<String> {
                     .and_then(col)
                 {
                     g += &format!(r#"<rect {} {}/>"#, shape(r, rad), paint_attr("fill", c));
+                }
+                let node = &doc["nodes"][it.id.as_str()];
+                for shape in canvas::path_shapes(it, node, r, 1.0, &tokens) {
+                    shape_svg(&shape, &pre, &mut g, &mut defs, &mut k, &mut HashMap::new());
                 }
                 for layer in canvas::background_image(s)
                     .map(canvas::split_args)
@@ -194,7 +224,9 @@ pub fn svg(doc: &Value, id: &str) -> Option<String> {
                         );
                     }
                 }
-                if let Some(text) = doc["nodes"][it.id.as_str()]["textValue"].as_str() {
+                add_shadows(true, &mut g, &mut defs, &mut k);
+                turn(&mut g);
+                if let Some(text) = node["textValue"].as_str() {
                     let gal =
                         canvas::galley(s, text, it.rect.width() + 0.5, 1.0, &tokens, it.opacity);
                     let x0 = match gal.align {
@@ -202,14 +234,21 @@ pub fn svg(doc: &Value, id: &str) -> Option<String> {
                         Align::Max => r.right(),
                         Align::Min => r.left(),
                     };
-                    g += &crate::draw::svg_text(Pos2::new(x0, r.min.y), &gal, gal.color, "");
+                    let mut text = Shape::Text {
+                        pos: Pos2::new(x0, r.min.y),
+                        galley: gal,
+                        angle: 0.0,
+                    };
+                    canvas::transform_shape(&mut text, &turned);
+                    shape_svg(&text, &pre, &mut g, &mut defs, &mut k, &mut HashMap::new());
                 }
+                let mut edges = String::new();
                 for (key, out) in [("border", -1.0), ("outline", 1.0)] {
                     if let Some(b) = s.get(key).and_then(|v| v.as_str()) {
                         let (w, c) = canvas::border(b);
                         if let Some(c) = col(&c) {
                             let rr = r.expand(out * w / 2.0);
-                            g += &format!(
+                            edges += &format!(
                                 r#"<rect {} fill="none" {} stroke-width="{}"/>"#,
                                 shape(rr, (rad + out * w / 2.0).max(0.0)),
                                 paint_attr("stroke", c),
@@ -218,6 +257,8 @@ pub fn svg(doc: &Value, id: &str) -> Option<String> {
                         }
                     }
                 }
+                turn(&mut edges);
+                g += &edges;
                 if g.is_empty() {
                     continue;
                 }
@@ -326,7 +367,7 @@ mod tests {
     #[test]
     fn renders_nodes_offscreen() {
         let d = doc::welcome_file("w");
-        let png = screenshot(&d, "dot", 2.0).unwrap();
+        let png = screenshot(&d, "dot", 2.0, 4096.0).unwrap();
         let img = image::load_from_memory(&png).unwrap().to_rgba8();
         assert_eq!(img.dimensions(), (68, 68));
         assert_eq!(
@@ -340,7 +381,7 @@ mod tests {
             "outside the rounded corner is transparent"
         );
         // Text goes through the font atlas: the label has dark glyph pixels on a transparent background.
-        let img = image::load_from_memory(&screenshot(&d, "label", 1.0).unwrap())
+        let img = image::load_from_memory(&screenshot(&d, "label", 1.0, 4096.0).unwrap())
             .unwrap()
             .to_rgba8();
         let inked = img.pixels().filter(|p| p.0[3] > 128).count();

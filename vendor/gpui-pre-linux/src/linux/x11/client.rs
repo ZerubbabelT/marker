@@ -244,6 +244,13 @@ pub struct X11ClientState {
 #[derive(Clone)]
 pub struct X11ClientStatePtr(pub Weak<RefCell<X11ClientState>>);
 
+impl X11ClientState {
+    /// marker: device pixels per logical pixel, with the UI zoom.
+    fn scale(&self) -> f32 {
+        self.scale_factor * crate::linux::ui_zoom()
+    }
+}
+
 impl X11ClientStatePtr {
     pub fn get_client(&self) -> Option<X11Client> {
         self.0.upgrade().map(X11Client)
@@ -292,7 +299,7 @@ impl X11ClientStatePtr {
             state.ximc = Some(ximc);
             return;
         };
-        let scaled_bounds = bounds.scale(state.scale_factor);
+        let scaled_bounds = bounds.scale(state.scale());
         let ic_attributes = ximc
             .build_ic_attributes()
             .push(
@@ -1236,8 +1243,8 @@ impl X11Client {
                 state.modifiers = modifiers;
 
                 let position = point(
-                    px(event.event_x as f32 / u16::MAX as f32 / state.scale_factor),
-                    px(event.event_y as f32 / u16::MAX as f32 / state.scale_factor),
+                    px(event.event_x as f32 / u16::MAX as f32 / state.scale()),
+                    px(event.event_y as f32 / u16::MAX as f32 / state.scale()),
                 );
 
                 if state.composing && state.ximc.is_some() {
@@ -1314,8 +1321,8 @@ impl X11Client {
                 state.modifiers = modifiers;
 
                 let position = point(
-                    px(event.event_x as f32 / u16::MAX as f32 / state.scale_factor),
-                    px(event.event_y as f32 / u16::MAX as f32 / state.scale_factor),
+                    px(event.event_x as f32 / u16::MAX as f32 / state.scale()),
+                    px(event.event_y as f32 / u16::MAX as f32 / state.scale()),
                 );
                 match button_or_scroll_from_event_detail(event.detail) {
                     Some(ButtonOrScroll::Button(button)) => {
@@ -1365,8 +1372,8 @@ impl X11Client {
                 }
                 let pressed_button = pressed_button_from_mask(event.button_mask[0]);
                 let position = point(
-                    px(event.event_x as f32 / u16::MAX as f32 / state.scale_factor),
-                    px(event.event_y as f32 / u16::MAX as f32 / state.scale_factor),
+                    px(event.event_x as f32 / u16::MAX as f32 / state.scale()),
+                    px(event.event_y as f32 / u16::MAX as f32 / state.scale()),
                 );
                 let modifiers = modifiers_from_xinput_info(event.mods);
                 state.modifiers = modifiers;
@@ -1408,8 +1415,8 @@ impl X11Client {
                 state.mouse_focused_window = None;
                 let pressed_button = pressed_button_from_mask(event.buttons[0]);
                 let position = point(
-                    px(event.event_x as f32 / u16::MAX as f32 / state.scale_factor),
-                    px(event.event_y as f32 / u16::MAX as f32 / state.scale_factor),
+                    px(event.event_x as f32 / u16::MAX as f32 / state.scale()),
+                    px(event.event_y as f32 / u16::MAX as f32 / state.scale()),
                 );
                 let modifiers = modifiers_from_xinput_info(event.mods);
                 state.modifiers = modifiers;
@@ -1452,8 +1459,8 @@ impl X11Client {
                 let modifiers = modifiers_from_xinput_info(event.mods);
                 state.modifiers = modifiers;
                 let position = point(
-                    px(event.event_x as f32 / u16::MAX as f32 / state.scale_factor),
-                    px(event.event_y as f32 / u16::MAX as f32 / state.scale_factor),
+                    px(event.event_x as f32 / u16::MAX as f32 / state.scale()),
+                    px(event.event_y as f32 / u16::MAX as f32 / state.scale()),
                 );
                 drop(state);
                 window.handle_input(PlatformInput::Pinch(gpui::PinchEvent {
@@ -1469,8 +1476,8 @@ impl X11Client {
                 let modifiers = modifiers_from_xinput_info(event.mods);
                 state.modifiers = modifiers;
                 let position = point(
-                    px(event.event_x as f32 / u16::MAX as f32 / state.scale_factor),
-                    px(event.event_y as f32 / u16::MAX as f32 / state.scale_factor),
+                    px(event.event_x as f32 / u16::MAX as f32 / state.scale()),
+                    px(event.event_y as f32 / u16::MAX as f32 / state.scale()),
                 );
                 // scale is in FP16.16 format: divide by 65536 to get the float value
                 let new_absolute_scale = event.scale as f32 / 65536.0;
@@ -1492,8 +1499,8 @@ impl X11Client {
                 let modifiers = modifiers_from_xinput_info(event.mods);
                 state.modifiers = modifiers;
                 let position = point(
-                    px(event.event_x as f32 / u16::MAX as f32 / state.scale_factor),
-                    px(event.event_y as f32 / u16::MAX as f32 / state.scale_factor),
+                    px(event.event_x as f32 / u16::MAX as f32 / state.scale()),
+                    px(event.event_y as f32 / u16::MAX as f32 / state.scale()),
                 );
                 drop(state);
                 window.handle_input(PlatformInput::Pinch(gpui::PinchEvent {

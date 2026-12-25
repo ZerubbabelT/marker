@@ -157,12 +157,23 @@ fn install(cmd: String, name: &'static str, window: &mut Window, cx: &mut App) {
         .detach();
 }
 
+/// Shown when another marker already has the port agents connect to.
+pub const NO_SERVER: &str = "Agents are linked to the marker window you opened first. Connect them from there, or close it and reopen this one.";
+
+/// The address agents connect to, if this window has it.
+pub fn url() -> Option<String> {
+    let addr = server::ADDR.lock().unwrap();
+    (!addr.is_empty()).then(|| format!("http://{addr}/mcp"))
+}
+
 pub fn open(ws: &Entity<Workspace>, window: &mut Window, cx: &mut App) {
+    let Some(url) = url() else {
+        return window.push_notification(NO_SERVER, cx);
+    };
     let ws = ws.clone();
     window.open_dialog(cx, move |dialog, window, cx| {
         let i = ws.read(cx).connect_agent;
         let agent = &AGENTS[i];
-        let url = format!("http://{}/mcp", server::ADDR.lock().unwrap());
         let theme = cx.theme().clone();
         // Keep the command folded away when there's a one-click install.
         let open_manual = agent.install.is_none() || ws.read(cx).connect_manual;
@@ -230,9 +241,9 @@ pub fn open(ws: &Entity<Workspace>, window: &mut Window, cx: &mut App) {
                         .justify_between()
                         .child(div().text_sm().text_color(theme.muted_foreground).child(
                             if agent.install.is_some() {
-                                "Or, install manually"
+                                format!("Or by hand. {}", agent.where_)
                             } else {
-                                agent.where_
+                                agent.where_.into()
                             },
                         ))
                         .when(open_manual, |h| {

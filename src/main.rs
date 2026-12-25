@@ -20,10 +20,10 @@ fn main() {
     let app = server::App::default();
     let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
     let addr = std::env::var("ADDR").unwrap_or_else(|_| "127.0.0.1:29980".into());
-    rt.spawn(server::serve(app.clone(), addr.clone()));
+    rt.spawn(server::serve(app.clone(), addr));
     // Headless: just the MCP server.
     if std::env::args().any(|a| a == "--server") {
         rt.block_on(std::future::pending::<()>());
     }
-    app::run(app, rt.handle().clone(), addr);
+    app::run(app, rt.handle().clone());
 }

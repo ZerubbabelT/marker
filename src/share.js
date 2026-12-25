@@ -170,6 +170,7 @@ stage.addEventListener('wheel', e => { e.preventDefault(); const b = stage.getBo
 addEventListener('keydown', e => {
   if (e.target.closest?.('input,textarea')) { if (e.key === 'Escape') closePop(); return; }
   if (e.key === 'Escape' && pop) return closePop();
+  if (e.ctrlKey || e.metaKey || e.altKey) return; // the browser's own shortcuts
   if (e.key === 'c' || e.key === 'C') setTool('comment');
   else if (e.code === 'Space') { space = true; stage.classList.add('hand'); if (e.target === body) e.preventDefault(); }
   else if (e.key === 'v' || e.key === 'V') setTool('select'); else if (e.key === 'h' || e.key === 'H') setTool('hand');

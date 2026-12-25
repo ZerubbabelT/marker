@@ -2,9 +2,18 @@
 //! one-cursor Xcursor theme named "marker" and the patched Wayland backend (vendor/gpui-pre-linux) shows it for
 //! `CursorStyle::ContextualMenu`, which marker uses for nothing else.
 use gpui_kit::CursorStyle;
+use std::sync::LazyLock;
 
-/// The style that means "marker's arrow".
-pub const ARROW: CursorStyle = CursorStyle::ContextualMenu;
+/// The style that means "marker's arrow". X11 has only the system's.
+pub fn arrow() -> CursorStyle {
+    static WAYLAND: LazyLock<bool> =
+        LazyLock::new(|| std::env::var_os("WAYLAND_DISPLAY").is_some_and(|d| !d.is_empty()));
+    if *WAYLAND {
+        CursorStyle::ContextualMenu
+    } else {
+        CursorStyle::Arrow
+    }
+}
 
 /// 2x image of a 32 px box; the tip is at (4, 3) in box pixels.
 const PNG: &[u8] = include_bytes!("../../assets/cursor-arrow.png");

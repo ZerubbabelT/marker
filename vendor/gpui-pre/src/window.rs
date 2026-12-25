@@ -1227,7 +1227,7 @@ pub struct Window {
     text_system: Rc<WindowTextSystem>,
     text_rendering_mode: Rc<Cell<TextRenderingMode>>,
     /// marker: a transform for glyphs painted inside `with_glyph_transform`, in scaled pixels.
-    glyph_transform: TransformationMatrix,
+    pub(crate) glyph_transform: TransformationMatrix,
     rem_size: Pixels,
     /// The stack of override values for the window's rem size.
     ///
@@ -4439,7 +4439,8 @@ impl Window {
         result
     }
 
-    pub(crate) fn with_element_opacity<R>(
+    /// marker: public, for canvas images with an opacity of their own.
+    pub fn with_element_opacity<R>(
         &mut self,
         opacity: Option<f32>,
         f: impl FnOnce(&mut Self) -> R,

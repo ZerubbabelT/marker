@@ -1,5 +1,6 @@
 //! MCP over Streamable HTTP (JSON responses).
 //! Tools turn into the same JSON-pointer edits the editor sends, so open tabs update live.
+use crate::canvas::PageLayout;
 use crate::{doc, html, render, server::App};
 use axum::{
     Json,
@@ -8,7 +9,11 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use serde_json::{Value, json};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::{
+    collections::HashMap,
+    rc::Rc,
+    sync::atomic::{AtomicU64, Ordering},
+};
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
 
@@ -156,8 +161,8 @@ pub fn tools() -> Value {
         ),
         tool(
             "create_artboard",
-            "Create a top-level artboard (Frame) on the first page.",
-            json!({ "name": { "type": "string" }, "styles": styles }),
+            "Create a top-level artboard (Frame) on a page (default: the first).",
+            json!({ "name": { "type": "string" }, "styles": styles, "pageId": { "type": "string" } }),
             &[]
         ),
         tool(
@@ -259,16 +264,13 @@ pub fn tools() -> Value {
 /// `from` is the client the edits come from (0 = an MCP agent; the built-in agent has its own).
 pub fn call(app: &App, from: u64, name: &str, a: &Value) -> Result<Value, String> {
     if name == "get_screenshot" {
-        let file = &a["fileId"]
-            .as_str()
-            .map_or_else(crate::server::active_file, String::from);
-        let d = app.doc(file);
+        let d = open(app, a)?.1;
         let id = a["nodeId"]
             .as_str()
             .filter(|id| d["nodes"].get(*id).is_some())
             .ok_or("No such nodeId")?;
         let scale = a["scale"].as_f64().unwrap_or(1.0).clamp(0.05, 8.0) as f32;
-        let png = render::screenshot(&d, id, scale).ok_or("Node is not on a page")?;
+        let png = render::screenshot(&d, id, scale, 4096.0).ok_or("Node is not on a page")?;
         return Ok(
             json!([{ "type": "image", "data": render::base64(&png), "mimeType": "image/png" }]),
         );
@@ -276,17 +278,31 @@ pub fn call(app: &App, from: u64, name: &str, a: &Value) -> Result<Value, String
     call_text(app, from, name, a).map(|t| json!([{ "type": "text", "text": t }]))
 }
 
-fn call_text(app: &App, from: u64, name: &str, a: &Value) -> Result<String, String> {
-    let file = &a["fileId"]
+/// The file a call is about, and its document.
+fn open(app: &App, a: &Value) -> Result<(String, Value), String> {
+    let file = a["fileId"]
         .as_str()
         .map_or_else(crate::server::active_file, String::from);
-    if !crate::server::valid_id(file) {
+    if !crate::server::valid_id(&file) {
         return Err("Invalid fileId".into());
     }
-    if let Some(why) = app.problem(file) {
+    if let Some(why) = app.problem(&file) {
         return Err(why);
     }
-    let d = app.doc(file);
+    let d = app.doc(&file);
+    Ok((file, d))
+}
+
+fn call_text(app: &App, from: u64, name: &str, a: &Value) -> Result<String, String> {
+    // One call at a time: each works out its edits from the document it reads here, so two at once
+    // would give their layers the same place.
+    static BUSY: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _busy = BUSY.lock().unwrap_or_else(|e| e.into_inner());
+    let (file, d) = &open(app, a)?;
+    let is_page = |id: &str| {
+        let mut pages = d["pages"].as_array().into_iter().flatten();
+        pages.any(|p| p["id"] == id)
+    };
     let node = |key: &str| -> Result<String, String> {
         let id = a[key].as_str().ok_or(format!("{key} is required"))?;
         d["nodes"]
@@ -294,19 +310,34 @@ fn call_text(app: &App, from: u64, name: &str, a: &Value) -> Result<String, Stri
             .map(|_| id.to_string())
             .ok_or(format!("No node {id}"))
     };
+    // A node or a page.
+    let place = |key: &str| match a[key].as_str() {
+        Some(id) if is_page(id) => Ok(id.to_string()),
+        _ => node(key),
+    };
     let id_list = || -> Result<Vec<String>, String> {
-        let ids: Vec<String> = a["nodeIds"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|v| v.as_str().map(String::from))
-            .collect();
-        match ids.iter().find(|id| d["nodes"].get(id.as_str()).is_none()) {
-            Some(bad) => Err(format!("No node {bad}")),
-            None => Ok(ids),
+        let mut ids: Vec<String> = vec![];
+        for v in a["nodeIds"].as_array().ok_or("nodeIds must be an array")? {
+            let id = v.as_str().ok_or("nodeIds must be strings")?;
+            if d["nodes"].get(id).is_none() {
+                return Err(format!("No node {id}"));
+            }
+            if !ids.iter().any(|x| x == id) {
+                ids.push(id.to_string());
+            }
         }
+        Ok(ids)
     };
     let page = d["pages"][0]["id"].as_str().unwrap_or("").to_string();
+    // Each page is laid out once, when a node on it is first asked for.
+    let mut layouts = HashMap::new();
+    let mut layout_of = |id: &str| -> Rc<PageLayout> {
+        let page = render::page_of(d, id);
+        let laid_out = layouts.entry(page);
+        laid_out
+            .or_insert_with_key(|p| Rc::new(crate::canvas::layout_page(d, p)))
+            .clone()
+    };
 
     let edits = match name {
         "get_basic_info" => {
@@ -323,7 +354,7 @@ fn call_text(app: &App, from: u64, name: &str, a: &Value) -> Result<String, Stri
         "get_tree_summary" => {
             let root = a["nodeId"]
                 .as_str()
-                .map(|_| node("nodeId"))
+                .map(|_| place("nodeId"))
                 .transpose()?
                 .unwrap_or(page);
             let mut out = String::new();
@@ -332,8 +363,13 @@ fn call_text(app: &App, from: u64, name: &str, a: &Value) -> Result<String, Stri
         }
         "get_html" => return Ok(doc::to_html(&d, &node("nodeId")?)),
         "create_artboard" => {
-            let mut styles = json!({ "left": 0, "top": 0, "width": 1440, "height": 900, "background": "#ffffff",
-                "display": "flex", "flexDirection": "column" });
+            let page = match a["pageId"].as_str() {
+                Some(id) if is_page(id) => id.to_string(),
+                Some(id) => return Err(format!("No page {id}")),
+                None => page,
+            };
+            let mut styles = json!({ "left": free_left(&d, &page), "top": 0, "width": 1440, "height": 900,
+                "background": "#ffffff", "display": "flex", "flexDirection": "column" });
             merge(&mut styles, &a["styles"]);
             let id = new_id();
             let mut e = doc::add_node_edits(&d, &id, &page, "Frame", styles, None);
@@ -344,7 +380,7 @@ fn call_text(app: &App, from: u64, name: &str, a: &Value) -> Result<String, Stri
             return Ok(format!("Created artboard {id}"));
         }
         "create_node" => {
-            let parent = node("parentId")?;
+            let parent = place("parentId")?;
             let component = a["component"]
                 .as_str()
                 .filter(|c| matches!(*c, "Frame" | "Text"))
@@ -381,8 +417,8 @@ fn call_text(app: &App, from: u64, name: &str, a: &Value) -> Result<String, Stri
             .collect(),
         "write_html" => {
             let parent = match a["parentId"].as_str() {
-                Some(_) => node("parentId")?,
-                None => page.clone(),
+                Some(_) => place("parentId")?,
+                None => page,
             };
             let tree = html::parse(a["html"].as_str().ok_or("html is required")?);
             let (mut edits, roots) =
@@ -390,16 +426,8 @@ fn call_text(app: &App, from: u64, name: &str, a: &Value) -> Result<String, Stri
             if roots.is_empty() {
                 return Err("No elements in html".into());
             }
-            if parent == page {
-                // New artboards go to the right of everything on the page.
-                let right = doc::children(&d, &page)
-                    .iter()
-                    .filter_map(|c| {
-                        let s = &d["nodes"][c]["styles"];
-                        Some(s["left"].as_f64()? + s["width"].as_f64().unwrap_or(1440.0))
-                    })
-                    .fold(None, |m: Option<f64>, r| Some(m.map_or(r, |m| m.max(r))));
-                let mut left = right.map_or(0.0, |r| r + 80.0);
+            if is_page(&parent) {
+                let mut left = free_left(&d, &parent);
                 for r in &roots {
                     let i = edits
                         .iter()
@@ -415,10 +443,6 @@ fn call_text(app: &App, from: u64, name: &str, a: &Value) -> Result<String, Stri
             return Ok(json!({ "created": roots, "edits": n }).to_string());
         }
         "duplicate_nodes" => {
-            let layout = id_list()?
-                .first()
-                .map(|id| render::layout(&d, id))
-                .unwrap_or_default();
             let (mut edits, mut created) = (vec![], vec![]);
             for id in id_list()? {
                 let Some(parent) = crate::canvas::parent_of(&d, &id) else {
@@ -440,8 +464,8 @@ fn call_text(app: &App, from: u64, name: &str, a: &Value) -> Result<String, Stri
                     &mut new_id,
                     &mut edits,
                 ));
-                if parent == page
-                    && let Some(r) = layout.rect(&id)
+                if is_page(&parent)
+                    && let Some(r) = layout_of(&id).rect(&id)
                 {
                     edits[first]["value"]["styles"]["left"] = json!((r.right() + 80.0).round());
                 }
@@ -452,14 +476,7 @@ fn call_text(app: &App, from: u64, name: &str, a: &Value) -> Result<String, Stri
         "move_nodes" => {
             let parent = a["parentId"]
                 .as_str()
-                .filter(|p| {
-                    d["nodes"].get(*p).is_some()
-                        || d["pages"]
-                            .as_array()
-                            .into_iter()
-                            .flatten()
-                            .any(|pg| pg["id"] == *p)
-                })
+                .filter(|p| d["nodes"].get(*p).is_some() || is_page(p))
                 .ok_or("No such parentId")?;
             let ids = id_list()?;
             if ids.iter().any(|id| doc::is_inside(&d, id, parent)) {
@@ -526,12 +543,9 @@ fn call_text(app: &App, from: u64, name: &str, a: &Value) -> Result<String, Stri
         }
         "get_computed_styles" => {
             let ids = id_list()?;
-            let layout = ids
-                .first()
-                .map(|id| render::layout(&d, id))
-                .unwrap_or_default();
             let mut out = serde_json::Map::new();
             for id in ids {
+                let layout = layout_of(&id);
                 let Some(r) = layout.rect(&id) else {
                     out.insert(id, json!({ "visible": false }));
                     continue;
@@ -585,6 +599,18 @@ fn tree(d: &Value, id: &str, depth: usize, out: &mut String) {
     for c in doc::children(d, id) {
         tree(d, &c, depth + usize::from(!n.is_null()), out);
     }
+}
+
+/// Where a new artboard goes: 80 px to the right of everything on the page.
+fn free_left(d: &Value, page: &str) -> f64 {
+    doc::children(d, page)
+        .iter()
+        .filter_map(|c| {
+            let s = &d["nodes"][c]["styles"];
+            Some(s["left"].as_f64()? + s["width"].as_f64().unwrap_or(1440.0) + 80.0)
+        })
+        .reduce(f64::max)
+        .unwrap_or(0.0)
 }
 
 #[cfg(test)]

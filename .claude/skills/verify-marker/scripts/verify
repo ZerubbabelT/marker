@@ -1,0 +1,107 @@
+#!/usr/bin/env bash
+# A private marker in a hidden X display: launch it, drive it, photograph it, take it down. See ../SKILL.md.
+set -euo pipefail
+repo=$(cd "$(dirname "$(readlink -f "$0")")/../../../.." && pwd)
+run=${VERIFY_RUN:-${TMPDIR:-/tmp}/verify-marker-$(id -u)}
+out=${VERIFY_EVIDENCE:-$repo/target/verify-evidence}
+die() { echo "verify: $*" >&2; exit 1; }
+load() { [ -f "$run/env" ] || die "nothing launched here ($run)"; . "$run/env"; export DISPLAY; }
+# Only ever signal a process we started: the pid must still run the program we recorded.
+ours() { [ "$(readlink "/proc/$1/exe" 2>/dev/null)" = "$2" ]; }
+
+ticks() { # CPU time the app has used
+  local f
+  read -ra f <"/proc/$pid/stat" 2>/dev/null || return 0
+  echo $((f[13] + f[14]))
+}
+# Wait until the app has drawn its answer: idle twice in a row, 4 s at most (a caret blinks, an agent's glow never
+# stops).
+settle() {
+  local a b idle=0 n
+  a=$(ticks)
+  for n in $(seq 27); do
+    sleep .15
+    b=$(ticks)
+    [ $((${b:-0} - ${a:-0})) -le 2 ] && idle=$((idle + 1)) || idle=0
+    [ $idle -ge 2 ] && return 0
+    a=$b
+  done
+}
+
+launch() { # launch [binary] [port]
+  [ -f "$run/env" ] && die "already launched ($run); run 'verify stop' first"
+  local bin port n
+  bin=$(readlink -f "${1:-$repo/target/debug/marker}") port=${2:-39980}
+  [ -x "$bin" ] || die "no binary at $bin; run 'cargo build' first"
+  for n in Xvfb xdotool import jq curl ss; do command -v "$n" >/dev/null || die "$n isn't installed"; done
+  ss -ltn "sport = :$port" | grep -q LISTEN && die "port $port is taken; pass another: verify launch '' 39981"
+  mkdir -p "$run/data/marker" "$out"
+  [ -z "${VERIFY_SEED:-}" ] || cp -r "$VERIFY_SEED"/. "$run/data/marker/" # files to start with
+  setsid Xvfb -displayfd 3 -screen 0 1500x940x24 3>"$run/display" >/dev/null 2>&1 &
+  local x=$!
+  for n in $(seq 50); do [ -s "$run/display" ] && break; sleep .1; done
+  DISPLAY=:$(cat "$run/display")
+  # Its own data and export folders and port, no Wayland (that would open on the user's screen), and 100% app zoom so
+  # the coordinates in features/ hold.
+  env -u WAYLAND_DISPLAY DISPLAY="$DISPLAY" XDG_DATA_HOME="$run/data" MARKER_EXPORT_DIR="$out" ADDR="127.0.0.1:$port" \
+    MARKER_ZOOM="${MARKER_ZOOM:-1}" setsid "$bin" >"$run/log" 2>&1 &
+  printf 'bin=%q\nport=%q\nDISPLAY=%q\nxpid=%q\npid=%q\nxbin=%q\n' \
+    "$bin" "$port" "$DISPLAY" "$x" "$!" "$(readlink "/proc/$x/exe")" >"$run/env"
+  for n in $(seq 100); do
+    grep -q 'marker server on' "$run/log" && DISPLAY=$DISPLAY xdotool search --name '^marker$' >/dev/null 2>&1 && break
+    sleep .1
+  done
+  load && settle # the first frame, with its fonts
+  doctor
+}
+
+doctor() {
+  load
+  ours "$pid" "$bin" || { cat "$run/log" >&2; die "marker isn't running"; }
+  [ "$bin" -nt "$(find "$repo/src" -name '*.rs' -printf '%T@ %p\n' | sort -n | tail -1 | cut -d' ' -f2)" ] ||
+    echo "warning: the source is newer than $bin; build again" >&2
+  ss -ltnp "sport = :$port" | grep -q "pid=$pid," || die "port $port isn't ours"
+  xdotool search --name '^marker$' >/dev/null || die "no window on $DISPLAY"
+  mcp get_basic_info '{}' >/dev/null || die "MCP doesn't answer"
+  echo "ok: pid $pid on $DISPLAY, MCP at http://127.0.0.1:$port/mcp, evidence in $out"
+}
+
+mcp() { # mcp <tool> [json arguments] [name for an image it returns]
+  load
+  local r
+  r=$(jq -nc --arg n "$1" --argjson a "${2:-{\}}" \
+    '{jsonrpc:"2.0",id:1,method:"tools/call",params:{name:$n,arguments:$a}}' |
+    curl -sS -m 30 -H 'content-type: application/json' --data-binary @- "http://127.0.0.1:$port/mcp")
+  if [ "$(jq -r '.result.content[0].type' <<<"$r")" = image ]; then
+    jq -r '.result.content[0].data' <<<"$r" | base64 -d >"$out/${3:-$1}.png"
+    echo "$out/${3:-$1}.png"
+  else
+    jq -r '.result.content[0].text // .error.message' <<<"$r"
+  fi
+  [ "$(jq -r '.result.isError // (.error != null)' <<<"$r")" != true ]
+}
+
+click() { load; xdotool mousemove "$1" "$2"; sleep .15; xdotool click --repeat "${3:-1}" --delay 60 1; settle; }
+drag() { load; xdotool mousemove "$1" "$2" mousedown 1; sleep .1; xdotool mousemove "$((($1 + $3) / 2))" "$((($2 + $4) / 2))"; sleep .1; xdotool mousemove "$3" "$4"; sleep .1; xdotool mouseup 1; settle; }
+scroll() { load; xdotool mousemove "$1" "$2" click --repeat "${3:-10}" --delay 30 "${4:-5}"; settle; }
+key() { load; xdotool key --delay 80 "$@"; settle; }
+type() { load; xdotool type --delay 25 -- "$1"; settle; }
+shot() { load; settle; import -window root "$out/$1.png"; echo "$out/$1.png"; }
+saved() { load; cat "$run/data/marker/${1:-welcome}.json"; }
+log() { load; cat "$run/log"; }
+
+stop() {
+  load
+  local n
+  ours "$pid" "$bin" && kill "$pid" || true
+  for n in $(seq 50); do ours "$pid" "$bin" || break; sleep .1; done # until it has let go of its port
+  ours "$xpid" "$xbin" && kill "$xpid" || true
+  rm -rf "$run"
+  echo "stopped; evidence kept in $out"
+}
+
+cmd=${1:-}; shift || true
+case $cmd in
+  launch | doctor | mcp | click | drag | scroll | key | type | shot | saved | log | stop) "$cmd" "$@" ;;
+  *) die "usage: verify launch|doctor|mcp|click|drag|scroll|key|type|shot|saved|log|stop" ;;
+esac

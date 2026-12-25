@@ -10,7 +10,7 @@ pub fn start_editing(tab: &mut Tab, id: &str) {
         .as_str()
         .unwrap_or("")
         .to_string();
-    tab.selection = Some(id.to_string());
+    tab.select(Some(id.to_string()));
     tab.editing = Some(TextEditing {
         id: id.to_string(),
         buf,
@@ -24,7 +24,7 @@ pub fn finish_editing(tab: &mut Tab, srv: &server::App) {
         tab.doc = e.orig;
         tab.changed();
         tab.delete(srv, &e.id);
-        tab.selection = None;
+        tab.select(None);
     } else {
         let edit =
             json!({ "type": "add", "path": format!("/nodes/{}/textValue", e.id), "value": e.buf });

@@ -5,7 +5,7 @@ use crate::{
     editor::{is_linked, tab::Tool, token_names},
 };
 use gpui_kit::component::{
-    ActiveTheme, Icon, Sizable,
+    ActiveTheme, Icon, Sizable, WindowExt,
     button::{Button, ButtonVariants},
     color_picker::{ColorPickerEvent, ColorPickerState},
     h_flex,
@@ -45,6 +45,28 @@ pub fn icon(name: Lucide) -> Icon {
 }
 
 impl Workspace {
+    /// Place image files on the canvas from `at` on, and say which ones aren't images.
+    pub fn add_files(
+        &mut self,
+        paths: &[std::path::PathBuf],
+        mut at: crate::geom::Pos2,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let srv = self.server.clone();
+        let Some(tab) = self.tab_mut() else { return };
+        for p in paths {
+            if tab.add_file(&srv, p, at) {
+                at += crate::geom::Vec2::splat(40.0);
+            } else {
+                let name = p.file_name().unwrap_or_default().to_string_lossy();
+                let why = format!("Couldn't add {name}: it isn't a working PNG, JPG or SVG");
+                window.push_notification(why, cx);
+            }
+        }
+        cx.notify();
+    }
+
     /// A retained color picker for `key`. Returns the color the user just picked, if any.
     pub fn color_picker(
         &mut self,
@@ -108,8 +130,9 @@ impl Workspace {
             .and_then(|t| t.renaming.as_ref())
             .is_some_and(|(k, _)| *k == key);
         if renaming {
-            let (state, typed) = self.field(&format!("rename:{key}"), &current, window, cx);
-            if let Some(buf) = typed {
+            let field = format!("rename:{key}");
+            // Enter or a click elsewhere, even with the name unchanged.
+            if let Some(buf) = self.committed.remove(&field) {
                 let tab = self.tab_mut().unwrap();
                 tab.renaming = None;
                 let buf = buf.trim().to_string();
@@ -136,6 +159,7 @@ impl Workspace {
                 }
                 cx.notify();
             } else {
+                let (state, _) = self.field(&field, &current, window, cx);
                 return Input::new(&state).xsmall().into_any_element();
             }
         }
@@ -152,6 +176,8 @@ impl Workspace {
                         return;
                     }
                     let Some(tab) = ws.tab_mut() else { return };
+                    // A layer's row would take the focus back to the canvas.
+                    cx.stop_propagation();
                     tab.renaming = Some((k.clone(), current.clone()));
                     let (state, _) = ws.field(&format!("rename:{k}"), &current, window, cx);
                     state.update(cx, |s, cx| {
@@ -305,7 +331,7 @@ fn layers(
                             let canvas_color = tab.doc["pages"][0]["canvasColor"].clone();
                             tab.commit(srv, vec![json!({ "type": "add", "path": format!("/pages/{n}"), "value": { "id": id, "label": format!("Page {}", n + 1), "canvasColor": canvas_color } })]);
                             tab.page = id;
-                            tab.selection = None;
+                            tab.select(None);
                             tab.cam = None;
                         })
                     })),
@@ -338,7 +364,7 @@ fn layers(
                         ws.with_tab(cx, |tab, _| {
                             if tab.page != pid {
                                 tab.page = pid.clone();
-                                tab.selection = None;
+                                tab.select(None);
                                 tab.cam = None;
                             }
                         })
@@ -647,7 +673,7 @@ fn components(ws: &mut Workspace, cx: &mut Context<Workspace>) -> Option<Div> {
 /// The segmented control: a white-5% track, 24 px tall, with the chosen segment a further 5% lighter.
 pub fn segmented(
     id: &'static str,
-    labels: &[&'static str],
+    labels: &[&str],
     selected: usize,
     cx: &mut Context<Workspace>,
     on_pick: impl Fn(&mut Workspace, usize, &mut Context<Workspace>) + 'static,
@@ -685,7 +711,7 @@ pub fn segmented(
                         .bg(gpui_kit::white().opacity(0.05))
                         .font_weight(gpui_kit::FontWeight::MEDIUM)
                 })
-                .child(*label)
+                .child(label.to_string())
                 .on_click(cx.listener(move |ws, _, _, cx| f(ws, i, cx))),
         );
     }
@@ -778,7 +804,7 @@ fn theme(
     );
     // Which mode's values the rows show, when the file has modes.
     if !modes.is_empty() {
-        let labels: Vec<&'static str> = modes.iter().map(|m| &*m.1.clone().leak()).collect();
+        let labels: Vec<&str> = modes.iter().map(|m| m.1.as_str()).collect();
         let current = mode
             .as_deref()
             .map_or(0, |m| modes.iter().position(|x| x.0 == m).unwrap_or(0));
@@ -1011,47 +1037,26 @@ pub fn tool_rail(ws: &mut Workspace, cx: &mut Context<Workspace>) -> impl IntoEl
             false,
             "Insert image or SVG",
         )
-        .on_click(cx.listener(|_, _, _, cx| place_file(cx))),
+        .on_click(cx.listener(|_, _, window, cx| place_file(window, cx))),
     )
 }
 
 /// Pick a PNG, JPG or SVG and place it at the view's centre.
-fn place_file(cx: &mut Context<Workspace>) {
+fn place_file(window: &mut Window, cx: &mut Context<Workspace>) {
     let rx = cx.prompt_for_paths(gpui_kit::PathPromptOptions {
         files: true,
         directories: false,
         multiple: false,
         prompt: Some("Insert".into()),
     });
-    cx.spawn(async move |this, cx| {
+    cx.spawn_in(window, async move |this, cx| {
         let Ok(Ok(Some(paths))) = rx.await else {
             return;
         };
-        let Some(path) = paths.first() else { return };
-        let Ok(bytes) = std::fs::read(path) else {
-            return;
-        };
-        let svg = path
-            .extension()
-            .is_some_and(|e| e.eq_ignore_ascii_case("svg"));
-        let label = path
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("SVG")
-            .to_string();
-        let _ = this.update(cx, |ws, cx| {
-            let srv = ws.server.clone();
-            ws.with_tab(cx, |tab, _| {
-                let at = tab
-                    .screen_cam
-                    .zip(tab.canvas_rect)
-                    .map_or(crate::geom::Pos2::ZERO, |(c, r)| c.world(r.center()));
-                if svg {
-                    tab.add_svg(&srv, &bytes, at, &label);
-                } else {
-                    tab.add_image(&srv, &bytes, at);
-                }
-            });
+        let _ = this.update_in(cx, |ws, window, cx| {
+            let at = ws.tab().and_then(|t| t.screen_cam.zip(t.canvas_rect));
+            let at = at.map_or(crate::geom::Pos2::ZERO, |(c, r)| c.world(r.center()));
+            ws.add_files(&paths, at, window, cx);
         });
     })
     .detach();

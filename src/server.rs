@@ -568,7 +568,7 @@ fn share_page(doc: &Value) -> String {
         let frames: String = doc::children(doc, id)
             .iter()
             .filter_map(|root| {
-                let r = layout.rect(root)?;
+                let r = crate::render::bounds(&layout, root)?;
                 let svg = crate::render::svg(doc, root)?;
                 Some(format!(
                     "<div class=art style=\"left:{}px;top:{}px\">{svg}</div>",
