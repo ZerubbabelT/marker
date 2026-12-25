@@ -23,37 +23,14 @@ pub struct Release {
 }
 
 pub fn available() -> Option<Release> {
-    let response = release_response(
-        || {
-            std::process::Command::new("gh")
-                .env("GH_PROMPT_DISABLED", "1")
-                .args(["api", "repos/ZerubbabelT/marker/releases/latest"])
-                .output()
-                .ok()
-                .filter(|out| out.status.success())
-                .map(|out| out.stdout)
-        },
-        || {
-            std::process::Command::new("curl")
-                .args([
-                    "--fail",
-                    "--silent",
-                    "--show-error",
-                    "--max-time",
-                    "5",
-                    "--header",
-                    "Accept: application/vnd.github+json",
-                    "--header",
-                    "User-Agent: marker",
-                    RELEASE,
-                ])
-                .output()
-                .ok()
-                .filter(|out| out.status.success())
-                .map(|out| out.stdout)
-        },
-    )?;
-    let release: Value = serde_json::from_slice(&response).ok()?;
+    // GitHub sends its public API and release files to anyone, no login needed.
+    let out = std::process::Command::new("curl")
+        .args(["--fail", "--silent", "--max-time", "5"])
+        .args(["--header", "Accept: application/vnd.github+json", RELEASE])
+        .output()
+        .ok()
+        .filter(|out| out.status.success())?;
+    let release: Value = serde_json::from_slice(&out.stdout).ok()?;
     Some(Release {
         version: release["tag_name"].as_str()?.to_string(),
         url: release["html_url"].as_str()?.to_string(),
@@ -65,13 +42,6 @@ pub fn available() -> Option<Release> {
             .and_then(|a| a["size"].as_u64())
             .unwrap_or(0),
     })
-}
-
-fn release_response(
-    authenticated: impl FnOnce() -> Option<Vec<u8>>,
-    public: impl FnOnce() -> Option<Vec<u8>>,
-) -> Option<Vec<u8>> {
-    authenticated().or_else(public)
 }
 
 /// The release asset this build can replace itself with (only Linux x86_64 is published).
@@ -107,25 +77,24 @@ pub fn install(tag: &str) -> Result<std::path::PathBuf, String> {
     result.map(|()| exe)
 }
 
-/// One release file to `out`: `gh` first (works for a private repo), then the public download URL.
+/// Downloads one release file to `out`. Gives up only when the download stalls, however slow the connection.
 fn fetch(tag: &str, name: &str, out: &std::path::Path) -> bool {
-    let _ = std::fs::remove_file(out);
-    std::process::Command::new("gh")
-        .env("GH_PROMPT_DISABLED", "1")
-        .args(["release", "download", tag, "--repo", "ZerubbabelT/marker"])
-        .args(["--pattern", name, "--output"])
+    std::process::Command::new("curl")
+        .args([
+            "--fail",
+            "--silent",
+            "--location",
+            "--connect-timeout",
+            "15",
+        ])
+        .args(["--speed-limit", "1000", "--speed-time", "30"])
+        .arg(format!(
+            "https://github.com/ZerubbabelT/marker/releases/download/{tag}/{name}"
+        ))
+        .arg("--output")
         .arg(out)
         .status()
         .is_ok_and(|s| s.success())
-        || std::process::Command::new("curl")
-            .args(["--fail", "--silent", "--location", "--max-time", "300"])
-            .arg(format!(
-                "https://github.com/ZerubbabelT/marker/releases/download/{tag}/{name}"
-            ))
-            .arg("--output")
-            .arg(out)
-            .status()
-            .is_ok_and(|s| s.success())
 }
 
 /// `file` hashes to the first word of `sums` (`sha256sum` output). Catches a cut-off or swapped download;
