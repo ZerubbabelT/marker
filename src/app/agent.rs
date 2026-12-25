@@ -712,6 +712,7 @@ fn model_button(ws: &Workspace, cx: &mut Context<Workspace>) -> impl IntoElement
     }
     let (on_open, content) = (cx.entity(), cx.entity());
     Popover::new("model-picker")
+        .trigger_style(gpui_kit::StyleRefinement::default().flex().min_w_0())
         .anchor(gpui_kit::Anchor::BottomLeft)
         .p_0()
         .bg(cx.theme().popover.alpha(1.))
@@ -732,6 +733,8 @@ fn model_button(ws: &Workspace, cx: &mut Context<Workspace>) -> impl IntoElement
             Button::new("model")
                 .ghost()
                 .xsmall()
+                .flex_shrink(1.)
+                .min_w_0()
                 .icon(logo(provider, cx))
                 .label(label)
                 .dropdown_caret(true),
@@ -1032,8 +1035,8 @@ fn composer(ws: &mut Workspace, cx: &mut Context<Workspace>) -> impl IntoElement
             h_flex()
                 .gap_1()
                 .child(attach)
-                .child(model_pick)
-                .child(div().flex_1())
+                // A long model name is cut short, so Send and Stop stay in reach.
+                .child(h_flex().flex_1().min_w_0().child(model_pick))
                 .child(send),
         )
 }
