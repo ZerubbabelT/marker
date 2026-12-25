@@ -462,35 +462,21 @@ pub fn right_panel(
 ) -> impl IntoElement + use<> {
     let Some(tab) = ws.tab() else { return v_flex() };
     let entity = cx.entity();
-    // No accounts here: only who else is in the file right now, e.g. the agent.
-    let mut here: Vec<String> = tab.cursors.keys().cloned().collect();
-    here.sort();
-    let mut faces = h_flex().gap_1();
-    for id in here.into_iter().take(4) {
-        let agent = id == "agent";
-        faces = faces.child(
-            div()
-                .id(SharedString::from(format!("face-{id}")))
-                .child(
-                    Avatar::new()
-                        .small()
-                        .name(if agent { "Claude" } else { "Guest" })
-                        .placeholder(icon(if agent {
-                            Lucide::Sparkles
-                        } else {
-                            Lucide::User
-                        })),
-                )
-                .tooltip(move |window, cx| {
-                    gpui_kit::component::tooltip::Tooltip::new(if agent {
-                        "Claude Code is working here"
-                    } else {
-                        "Another client is here"
-                    })
+    // Someone else is in the file while the built-in agent works on it.
+    let agent_here = tab.agent_cursor.map(|_| {
+        div()
+            .id("face-agent")
+            .child(
+                Avatar::new()
+                    .small()
+                    .name("Agent")
+                    .placeholder(icon(Lucide::Sparkles)),
+            )
+            .tooltip(|window, cx| {
+                gpui_kit::component::tooltip::Tooltip::new("The agent is working here")
                     .build(window, cx)
-                }),
-        );
-    }
+            })
+    });
     let zoom = tab.cam.map_or(100.0, |c| c.zoom * 100.0);
     let focus = ws.canvas_focus.clone();
     let share_entity = entity.clone();
@@ -500,7 +486,7 @@ pub fn right_panel(
         .gap_2()
         .border_b_1()
         .border_color(cx.theme().border)
-        .child(faces)
+        .children(agent_here)
         .child(div().flex_1())
         .child(
             Button::new("zoom")

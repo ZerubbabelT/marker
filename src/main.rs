@@ -21,7 +21,7 @@ fn main() {
     let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
     let addr = std::env::var("ADDR").unwrap_or_else(|_| "127.0.0.1:29980".into());
     rt.spawn(server::serve(app.clone(), addr.clone()));
-    // Headless: just the sync + MCP server.
+    // Headless: just the MCP server.
     if std::env::args().any(|a| a == "--server") {
         rt.block_on(std::future::pending::<()>());
     }

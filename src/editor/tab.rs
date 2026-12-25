@@ -142,10 +142,9 @@ pub struct Tab {
     pub editing: Option<TextEditing>,
     pub renaming: Option<(String, String)>,
     pub expanded: HashSet<String>,
-    /// Agent chats in this file (the dropdown in the Agent tab), the one shown, and the prompt box settings.
+    /// Agent chats in this file (the dropdown in the Agent tab), and the one shown.
     pub chats: Vec<crate::agent::Chat>,
     pub chat_i: usize,
-    pub agent_opts: crate::agent::Options,
     /// Export section: chosen format (index into `EXPORTS`) and where the last export went.
     pub export_format: usize,
     pub last_export: Option<String>,
@@ -154,7 +153,8 @@ pub struct Tab {
     /// Theme mode whose token values the Theme tab edits (None = the default mode).
     pub theme_mode: Option<String>,
     pub pages_open: bool,
-    pub cursors: HashMap<String, Pos2>,
+    /// Where the built-in agent is working, while a turn of its runs.
+    pub agent_cursor: Option<Pos2>,
     pub next_id: u64,
     /// What the undo step on top may still take in.
     pub last_commit: Option<Last>,
@@ -268,13 +268,12 @@ impl Tab {
             expanded,
             chats: vec![Default::default()],
             chat_i: 0,
-            agent_opts: Default::default(),
             export_format: 0,
             last_export: None,
             agent_turn: None,
             theme_mode: None,
             pages_open: true,
-            cursors: HashMap::new(),
+            agent_cursor: None,
             next_id: 0,
             last_commit: None,
             working: HashMap::new(),
@@ -310,7 +309,7 @@ impl Tab {
             .any(|at| at.elapsed().as_secs_f32() < until)
     }
 
-    /// Pull in edits and presence from other clients.
+    /// Pull in edits, and the agent's cursor, from other clients.
     pub fn poll(&mut self) {
         let done: Vec<String> = self
             .working
@@ -365,15 +364,10 @@ impl Tab {
                 }
                 Some(server::CURSOR_MOVE) => {
                     if let (Some(x), Some(y)) = (m["x"].as_f64(), m["y"].as_f64()) {
-                        self.cursors.insert(
-                            m["clientId"].as_str().unwrap_or("").to_string(),
-                            Pos2::new(x as f32, y as f32),
-                        );
+                        self.agent_cursor = Some(Pos2::new(x as f32, y as f32));
                     }
                 }
-                Some(server::USER_LEFT) => {
-                    self.cursors.remove(m["clientId"].as_str().unwrap_or(""));
-                }
+                Some(server::USER_LEFT) => self.agent_cursor = None,
                 _ => {}
             }
         }
@@ -478,7 +472,7 @@ impl Tab {
     /// Start a fresh chat (reusing the current one if it's still empty).
     pub fn new_chat(&mut self) {
         if !self.chat().log.is_empty() {
-            self.chats.push(Default::default());
+            self.chats.push(self.chat().fresh());
             self.chat_i = self.chats.len() - 1;
         }
     }
@@ -489,8 +483,8 @@ impl Tab {
             return;
         }
         self.agent_turn = Some((self.doc.clone(), vec![]));
-        let (file, opts) = (self.file.clone(), self.agent_opts);
-        self.chat_mut().send(srv, wake, &file, opts);
+        let file = self.file.clone();
+        self.chat_mut().send(srv, wake, &file);
     }
 
     /// Pick up the agent's progress; when its turn ends, everything it changed becomes one undo step.

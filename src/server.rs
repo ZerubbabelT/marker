@@ -1,4 +1,4 @@
-//! Sync + MCP server. Runs inside the desktop app.
+//! Open files, and the MCP server agents edit them through. Runs inside the desktop app.
 use crate::{
     doc,
     files::{self, path},
@@ -6,13 +6,12 @@ use crate::{
 };
 use axum::{
     Router,
-    extract::{Path, Request, State, WebSocketUpgrade, ws::Message},
+    extract::{Path, Request},
     http::{HeaderMap, StatusCode, header},
     middleware::Next,
-    response::{Html, IntoResponse, Response},
+    response::{IntoResponse, Response},
     routing::get,
 };
-use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet},
@@ -27,13 +26,7 @@ const VIEWER: u64 = u64::MAX - 1;
 // Message types. Key "$t" holds the type.
 pub const T: &str = "$t";
 pub const CURSOR_MOVE: u64 = 0;
-pub const USER_JOINED: u64 = 1;
 pub const USER_LEFT: u64 = 2;
-pub const FILE_PAYLOAD: u64 = 4;
-pub const FILE_EDIT: u64 = 6;
-pub const USER_SELECT_NODE: u64 = 7;
-pub const PING: u64 = 10;
-pub const PONG: u64 = 11;
 pub const FILE_EDIT_BATCH: u64 = 15;
 
 /// Where the server listens (the built-in agent's MCP URL points here).
@@ -97,10 +90,6 @@ impl App {
         self.with_room(file_id, |r| {
             let c = r.next_client;
             r.next_client += 1;
-            let _ = r.tx.send((
-                c,
-                json!({ T: USER_JOINED, "clientId": c.to_string() }).to_string(),
-            ));
             (c, r.doc.clone(), r.tx.subscribe())
         })
     }
@@ -357,111 +346,6 @@ pub fn sweep_unused() -> usize {
         }
     }
     removed
-}
-
-async fn sync(
-    ws: WebSocketUpgrade,
-    Path(file_id): Path<String>,
-    State(app): State<App>,
-) -> impl IntoResponse {
-    if !valid_id(&file_id) {
-        return (axum::http::StatusCode::BAD_REQUEST, "bad file id").into_response();
-    }
-    ws.on_upgrade(move |socket| {
-        let (a, f) = (app.clone(), file_id.clone());
-        pump(socket, app, file_id, move |client, mut msg| {
-            match msg[T].as_u64() {
-                Some(FILE_EDIT) => {
-                    a.apply(&f, client, &[msg["edit"].take()]);
-                }
-                Some(FILE_EDIT_BATCH) => {
-                    let edits = msg["edits"].as_array().cloned().unwrap_or_default();
-                    a.apply(&f, client, &edits);
-                }
-                // Presence: just relay, stamped with the sender.
-                Some(CURSOR_MOVE | USER_SELECT_NODE) => {
-                    msg["clientId"] = json!(client.to_string());
-                    a.broadcast(&f, client, msg);
-                }
-                _ => {}
-            }
-        })
-    })
-}
-
-fn text(v: Value) -> Message {
-    Message::Text(v.to_string().into())
-}
-
-/// One sync socket: sends the file, relays the room's traffic (minus the client's own), answers pings and
-/// hands every other message to `on_msg`.
-async fn pump(
-    socket: axum::extract::ws::WebSocket,
-    app: App,
-    file_id: String,
-    mut on_msg: impl FnMut(u64, Value),
-) {
-    let (mut sink, mut stream) = socket.split();
-    let (client, file, mut rx) = app.join(&file_id);
-    let payload =
-        json!({ T: FILE_PAYLOAD, "file": file, "clientIndex": client, "accessLevel": "edit" });
-    if sink.send(text(payload)).await.is_err() {
-        return;
-    }
-    let (out, mut out_rx) = tokio::sync::mpsc::unbounded_channel::<Message>();
-    let fwd = out.clone();
-    let relay = tokio::spawn(async move {
-        loop {
-            match rx.recv().await {
-                Ok((from, msg)) => {
-                    if from != client && fwd.send(Message::Text(msg.into())).is_err() {
-                        break;
-                    }
-                }
-                // It missed edits: close, so it reconnects and gets the whole file again.
-                Err(broadcast::error::RecvError::Lagged(_)) => {
-                    let _ = fwd.send(Message::Close(None));
-                    break;
-                }
-                Err(broadcast::error::RecvError::Closed) => break,
-            }
-        }
-    });
-    let writer = tokio::spawn(async move {
-        while let Some(m) = out_rx.recv().await {
-            let close = matches!(m, Message::Close(_));
-            if sink.send(m).await.is_err() || close {
-                break;
-            }
-        }
-    });
-    while let Some(Ok(Message::Text(t))) = stream.next().await {
-        let Ok(msg) = serde_json::from_str::<Value>(&t) else {
-            continue;
-        };
-        if msg[T].as_u64() == Some(PING) {
-            let _ = out.send(text(json!({ T: PONG })));
-        } else {
-            on_msg(client, msg);
-        }
-    }
-    app.broadcast(
-        &file_id,
-        client,
-        json!({ T: USER_LEFT, "clientId": client.to_string() }),
-    );
-    relay.abort();
-    writer.abort();
-}
-
-async fn export_html(
-    Path((file_id, node_id)): Path<(String, String)>,
-    State(app): State<App>,
-) -> impl IntoResponse {
-    if !valid_id(&file_id) {
-        return (axum::http::StatusCode::BAD_REQUEST, "bad file id").into_response();
-    }
-    Html(doc::to_html(&app.doc(&file_id), &node_id)).into_response()
 }
 
 /// The file's share token: unguessable, and the same every time until `stop_sharing`.
@@ -795,9 +679,8 @@ async fn asset(Path((file_id, name)): Path<(String, String)>) -> impl IntoRespon
     ([(axum::http::header::CONTENT_TYPE, mime)], bytes).into_response()
 }
 
-/// The main listener is for this machine only. Browsers don't apply CORS to WebSockets, so without this
-/// any page you visit could open `/sync/<file>` and read or rewrite your designs; and a loopback Host
-/// stops DNS rebinding. Non-browser clients send no Origin.
+/// The main listener is for this machine only. Without this any page you visit could
+/// post edits to `/mcp`; and a loopback Host stops DNS rebinding. Non-browser clients send no Origin.
 fn local_request(h: &HeaderMap) -> bool {
     let host = h
         .get(header::HOST)
@@ -829,20 +712,18 @@ pub async fn serve(app: App, addr: String) {
             let _ = axum::serve(listener, router).await;
         }
         Err(e) => {
-            eprintln!("marker: could not bind {addr}: {e}. Desktop runs without sync/MCP server.")
+            eprintln!("marker: could not bind {addr}: {e}. Desktop runs without the MCP server.")
         }
     }
 }
 
 fn local_router(app: App) -> Router {
     Router::new()
-        .route("/sync/{file_id}", get(sync))
         .route("/mcp", axum::routing::any(mcp::handle))
         .route(
             "/mcp/agent/{file_id}",
             axum::routing::any(mcp::handle_agent),
         )
-        .route("/files/{file_id}/html/{node_id}", get(export_html))
         .route("/assets/{file_id}/{name}", get(asset))
         .layer(axum::middleware::from_fn(local_only))
         .with_state(app)
@@ -873,14 +754,9 @@ mod tests {
     fn status(port: u16, path: &str, host: &str, extra: &str) -> u16 {
         use std::io::{Read, Write};
         let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
-        let close = if extra.contains("Connection:") {
-            ""
-        } else {
-            "Connection: close\r\n"
-        };
         write!(
             s,
-            "GET {path} HTTP/1.1\r\nHost: {host}\r\n{extra}{close}\r\n"
+            "GET {path} HTTP/1.1\r\nHost: {host}\r\n{extra}Connection: close\r\n\r\n"
         )
         .unwrap();
         let mut buf = [0u8; 12];
@@ -900,24 +776,17 @@ mod tests {
             async move { axum::serve(listener, super::local_router(super::App::default())).await },
         );
         let local = format!("127.0.0.1:{port}");
-        let html = "/files/demo/html/x";
-        assert_eq!(status(port, html, &local, ""), 200);
+        let missing = "/assets/demo/x.png";
+        assert_eq!(status(port, missing, &local, ""), 404);
         let same = format!("Origin: http://{local}\r\n");
-        assert_eq!(status(port, html, &local, &same), 200, "its own address");
+        assert_eq!(status(port, missing, &local, &same), 404, "its own address");
         let evil = "Origin: https://evil.example\r\n";
-        assert_eq!(status(port, html, &local, evil), 403);
+        assert_eq!(status(port, missing, &local, evil), 403);
         assert_eq!(
-            status(port, html, &format!("evil.example:{port}"), ""),
+            status(port, missing, &format!("evil.example:{port}"), ""),
             403,
             "DNS rebinding"
         );
-        // A cross-site page opening the sync socket is refused before the upgrade.
-        let ws = "Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n";
-        assert_eq!(
-            status(port, "/sync/demo", &local, &format!("{ws}{evil}")),
-            403
-        );
-        assert_eq!(status(port, "/sync/demo", &local, ws), 101);
     }
 
     #[test]

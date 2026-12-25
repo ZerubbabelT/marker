@@ -1,5 +1,5 @@
 //! The desktop app on GPUI + GPUI Kit: title bar with file tabs, the sidebar (agent, layers, components, theme),
-//! tool rail, canvas and properties, on top of the shared document + sync server.
+//! tool rail, canvas and properties, on top of the shared document and its server.
 mod agent;
 mod canvas;
 mod comments;
@@ -110,7 +110,7 @@ pub fn cmd(m: &gpui_kit::Modifiers) -> bool {
 
 fn key_bindings() -> Vec<KeyBinding> {
     let c = Some(CANVAS);
-    vec![
+    let mut keys = vec![
         KeyBinding::new("ctrl-alt-g", FrameSelection, c),
         KeyBinding::new("ctrl-alt-k", CreateComponent, c),
         KeyBinding::new("ctrl-alt-b", DetachInstance, c),
@@ -170,7 +170,15 @@ fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("shift-up", NudgeUpBig, c),
         KeyBinding::new("shift-down", NudgeDownBig, c),
         KeyBinding::new("ctrl-n", NewFile, None),
-    ]
+    ];
+    for (i, key) in agent::PICK_KEYS.into_iter().enumerate() {
+        keys.push(KeyBinding::new(
+            key,
+            agent::PickModel(i),
+            Some(agent::PICKER),
+        ));
+    }
+    keys
 }
 
 /// What the sidebar shows.
@@ -244,7 +252,7 @@ impl Workspace {
                 doc::welcome_file("welcome").to_string(),
             );
         }
-        // Background threads (sync server, agent) ask for a redraw through this. GPUI's test scheduler
+        // Background threads (server, agent) ask for a redraw through this. GPUI's test scheduler
         // rejects wakeups from other threads, so tests redraw by themselves instead.
         let wake: server::Wake = if cfg!(test) {
             Arc::new(|| {})
@@ -297,11 +305,8 @@ impl Workspace {
             connect_manual: false,
             _subs: vec![],
         };
-        // MARKER_OPEN=<file id> picks the file to start on (side-by-side comparisons); else the first file.
-        let start = std::env::var("MARKER_OPEN").ok().or_else(|| {
-            let ok = |f: &String| ws.server.problem(f).is_none();
-            server::list_files().into_iter().find(ok)
-        });
+        let ok = |f: &String| ws.server.problem(f).is_none();
+        let start = server::list_files().into_iter().find(ok);
         if let Some(file) = start {
             ws.open(&file);
         }
@@ -351,11 +356,6 @@ impl Workspace {
     fn close(&mut self, i: usize) {
         let t = self.tabs.remove(i);
         t.waker.abort();
-        self.server.broadcast(
-            &t.file,
-            t.client,
-            json!({ server::T: server::USER_LEFT, "clientId": t.client.to_string() }),
-        );
         self.active = match self.active {
             Some(a) if a > i => Some(a - 1),
             Some(a) if a == i => (!self.tabs.is_empty()).then(|| i.min(self.tabs.len() - 1)),
@@ -1616,25 +1616,13 @@ pub fn setup(cx: &mut App) {
     cx.bind_keys(key_bindings());
 }
 
-/// The window's size: MARKER_SIZE=WxH (for side-by-side comparisons), else 1480x920.
-fn window_size() -> gpui_kit::Size<gpui_kit::Pixels> {
-    let (w, h) = std::env::var("MARKER_SIZE")
-        .ok()
-        .and_then(|s| {
-            let (w, h) = s.split_once('x')?;
-            Some((w.parse().ok()?, h.parse().ok()?))
-        })
-        .unwrap_or((1480.0, 920.0));
-    size(px(w), px(h))
-}
-
 pub fn run(server: server::App, rt: tokio::runtime::Handle, addr: String) {
     launcher::install();
     gpui_kit::application().with_assets(Icons).run(move |cx| {
         setup(cx);
         cx.on_window_closed(|cx, _| cx.quit()).detach();
         let options = WindowOptions {
-            window_bounds: Some(WindowBounds::centered(window_size(), cx)),
+            window_bounds: Some(WindowBounds::centered(size(px(1480.), px(920.)), cx)),
             window_min_size: Some(size(px(960.), px(600.))),
             app_id: Some("marker".into()),
             ..TitleBar::window_options()

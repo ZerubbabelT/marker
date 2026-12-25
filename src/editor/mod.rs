@@ -63,13 +63,6 @@ pub fn page_color(tab: &Tab) -> Color32 {
         .unwrap_or(BG_PANEL)
 }
 
-pub fn cursor_color(id: &str) -> Color32 {
-    let h = id
-        .bytes()
-        .fold(7u32, |a, b| a.wrapping_mul(31).wrapping_add(b as u32));
-    Color32::from_hsv((h % 360) as f32 / 360.0, 0.7, 0.95)
-}
-
 /// Token names of one kind ("color", "number", "font"), in the file's order. Plain-string tokens are colors.
 pub fn token_names(doc: &Value, kind: &str) -> Vec<String> {
     let tokens = doc["theme"]["tokens"].as_object().into_iter().flatten();
