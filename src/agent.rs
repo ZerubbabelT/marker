@@ -5,6 +5,7 @@ use crate::{render, server};
 use image::RgbaImage;
 use serde_json::{Value, json};
 use std::{
+    cmp::Reverse,
     collections::HashMap,
     io::{BufRead, BufReader, Write},
     process::{Child, Command, Stdio},
@@ -20,6 +21,7 @@ pub enum Provider {
     #[default]
     Claude,
     Codex,
+    OpenCode,
 }
 
 /// A model a CLI offers, as the CLI itself reports it.
@@ -37,12 +39,13 @@ pub struct Model {
 }
 
 impl Provider {
-    pub const ALL: [Provider; 2] = [Provider::Claude, Provider::Codex];
+    pub const ALL: [Provider; 3] = [Provider::Claude, Provider::Codex, Provider::OpenCode];
 
     pub fn name(self) -> &'static str {
         match self {
             Provider::Claude => "Claude Code",
             Provider::Codex => "Codex CLI",
+            Provider::OpenCode => "OpenCode",
         }
     }
 
@@ -51,20 +54,26 @@ impl Provider {
         match self {
             Provider::Claude => ("npm i -g @anthropic-ai/claude-code", "claude auth login"),
             Provider::Codex => ("npm i -g @openai/codex", "codex login"),
+            // Its free models need no login.
+            Provider::OpenCode => ("npm i -g @opencode/cli", "opencode auth login"),
         }
     }
 
-    /// The CLI to run: `MARKER_CLAUDE` / `MARKER_CODEX`, else the one on PATH.
+    /// The CLI to run: `MARKER_CLAUDE`, `MARKER_CODEX` or `MARKER_OPENCODE`, else the one on PATH.
     fn bin(self) -> String {
         let (var, name) = match self {
             Provider::Claude => ("MARKER_CLAUDE", "claude"),
             Provider::Codex => ("MARKER_CODEX", "codex"),
+            Provider::OpenCode => ("MARKER_OPENCODE", "opencode"),
         };
         std::env::var(var).unwrap_or(name.into())
     }
 
     /// The models the CLI offers, or None if it isn't installed. Runs the CLI, so call it off the UI thread.
     pub fn models(self) -> Option<Vec<Model>> {
+        if self == Provider::OpenCode {
+            return opencode_models();
+        }
         let mut cmd = Command::new(self.bin());
         match self {
             // The Agent SDK's handshake: Claude Code answers with its models, and no turn runs.
@@ -79,7 +88,7 @@ impl Provider {
                 "--setting-sources",
                 "",
             ]),
-            Provider::Codex => cmd.args(["debug", "models"]),
+            _ => cmd.args(["debug", "models"]),
         };
         let mut child = cmd
             .stdin(Stdio::piped())
@@ -92,32 +101,136 @@ impl Provider {
             let _ = writeln!(stdin, "{ask}");
         }
         let out = child.wait_with_output().ok()?;
-        let mut models = parse_models(self, &String::from_utf8_lossy(&out.stdout));
-        if models.is_empty() {
-            // A version that can't list them still runs with its own default.
-            models.push(Model {
-                id: String::new(),
-                name: "Default".into(),
-                efforts: vec![],
-                default_effort: None,
-                older: false,
-            });
-        }
-        Some(models)
+        Some(or_default(parse_models(
+            self,
+            &String::from_utf8_lossy(&out.stdout),
+        )))
     }
 }
 
-/// The models in `claude`'s handshake reply or in `codex debug models`, best first.
+/// A version that can't list its models still runs with its own default.
+fn or_default(mut models: Vec<Model>) -> Vec<Model> {
+    if models.is_empty() {
+        models.push(Model {
+            id: String::new(),
+            name: "Default".into(),
+            efforts: vec![],
+            default_effort: None,
+            older: false,
+        });
+    }
+    models
+}
+
+/// OpenCode answers through a server. This one is marker's own, and ends when its stdin closes.
+fn opencode_models() -> Option<Vec<Model>> {
+    let password = uuid::Uuid::new_v4().to_string();
+    let ask = |args: &[&str]| {
+        let mut cmd = opencode(&json!({}));
+        cmd.args(args)
+            .env("OPENCODE_PASSWORD", &password)
+            .env("OPENCODE_SERVER_PASSWORD", &password)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        cmd
+    };
+    let mut server = ask(&["serve", "--stdio", "--port", "0"]).spawn().ok()?;
+    let mut line = String::new();
+    let _ = BufReader::new(server.stdout.take()?).read_line(&mut line);
+    let mut out = vec![];
+    if let Some(url) = serde_json::from_str::<Value>(&line)
+        .ok()
+        .and_then(|v| v["url"].as_str().map(String::from))
+    {
+        // `models` waits until every provider has loaded, but prints only ids; the server has the rest.
+        let _ = ask(&["models", "--server", &url]).output();
+        if let Ok(o) = ask(&["api", "--server", &url, "GET", "/api/model"]).output() {
+            out = o.stdout;
+        }
+    }
+    let _ = server.kill();
+    let _ = server.wait();
+    let list = parse_models(Provider::OpenCode, &String::from_utf8_lossy(&out));
+    Some(or_default(list))
+}
+
+/// `opencode` with `config` and nothing of the user's: no plugins, MCP servers, rules or instructions. Their
+/// logins still count, as those aren't config.
+/// ponytail: providers written by hand in the user's opencode.json are missing; copy its `providers` if asked for.
+fn opencode(config: &Value) -> Command {
+    let mut cmd = Command::new(Provider::OpenCode.bin());
+    cmd.current_dir(server::data_dir())
+        .env("XDG_CONFIG_HOME", server::data_dir().join("opencode"))
+        .env("OPENCODE_CONFIG_CONTENT", config.to_string())
+        .env_remove("OPENCODE_CONFIG")
+        .env_remove("OPENCODE_CONFIG_DIR")
+        .env("OPENCODE_DISABLE_PROJECT_CONFIG", "1")
+        .env("OPENCODE_DISABLE_CLAUDE_CODE", "1")
+        .env("OPENCODE_DISABLE_AUTOUPDATE", "1");
+    cmd
+}
+
+/// The agent OpenCode runs a turn as: marker's tools and nothing else, since share-link comments reach it.
+fn opencode_config(url: &str, system: &str) -> Value {
+    json!({
+        "agents": { "marker": { "mode": "primary", "system": system, "permissions": [
+            { "action": "*", "resource": "*", "effect": "deny" },
+            { "action": "marker_*", "resource": "*", "effect": "allow" },
+        ] } },
+        // A turn starts after two seconds with whatever tools it has. "legacy" skips a probe, so marker's are there.
+        "mcp": { "servers": { "marker": {
+            "type": "remote", "url": url, "oauth": false, "codemode": false, "protocol": "legacy"
+        } } },
+    })
+}
+
+/// `opencode run` arguments; the prompt goes in on stdin.
+fn opencode_args(
+    session: Option<&str>,
+    title: &str,
+    model: &str,
+    effort: &str,
+    images: &[std::path::PathBuf],
+) -> Vec<String> {
+    // Archived: marker's chats stay out of the user's own session list.
+    let mut a = ["run", "--standalone", "--archived", "--thinking"]
+        .map(String::from)
+        .to_vec();
+    a.extend(["--format", "json", "--agent", "marker"].map(String::from));
+    match session {
+        Some(s) => a.push(format!("--session={s}")),
+        // Without a title it asks the model for one.
+        None => a.push(format!("--title={title}")),
+    }
+    if !model.is_empty() {
+        let effort = if effort.is_empty() {
+            String::new()
+        } else {
+            format!("#{effort}")
+        };
+        a.push(format!("--model={model}{effort}"));
+    }
+    a.extend(images.iter().map(|p| format!("--file={}", p.display())));
+    a
+}
+
+/// The models in `claude`'s handshake reply, `codex debug models` or OpenCode's `/api/model`, best first.
 fn parse_models(provider: Provider, out: &str) -> Vec<Model> {
     let text = |v: &Value| v.as_str().unwrap_or("").to_string();
     let mut models = vec![];
-    for v in serde_json::Deserializer::from_str(out)
+    for mut v in serde_json::Deserializer::from_str(out)
         .into_iter::<Value>()
         .map_while(Result::ok)
     {
+        // OpenCode lists them in any order.
+        if let Some(list) = v["data"].as_array_mut() {
+            list.sort_by_key(|m| (!free(m), Reverse(m["time"]["released"].as_i64())));
+        }
         let list = match provider {
             Provider::Claude => &v["response"]["response"]["models"],
             Provider::Codex => &v["models"],
+            Provider::OpenCode => &v["data"],
         };
         for m in list.as_array().into_iter().flatten() {
             models.push(match provider {
@@ -148,10 +261,49 @@ fn parse_models(provider: Provider, out: &str) -> Vec<Model> {
                     default_effort: m["default_reasoning_level"].as_str().map(String::from),
                     older: false,
                 },
+                Provider::OpenCode
+                    if m["enabled"] == false || m["capabilities"]["tools"] != true =>
+                {
+                    continue;
+                }
+                Provider::OpenCode => Model {
+                    id: format!("{}/{}", text(&m["providerID"]), text(&m["id"])),
+                    name: text(&m["name"]),
+                    efforts: m["variants"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .map(|l| text(&l["id"]))
+                        .collect(),
+                    default_effort: None,
+                    older: !free(m) && !newest_of_its_kind(m, list),
+                },
             });
         }
     }
     models
+}
+
+/// Whether an OpenCode model costs nothing.
+fn free(m: &Value) -> bool {
+    m["cost"]
+        .as_array()
+        .is_some_and(|c| !c.is_empty() && c.iter().all(|c| c["input"] == 0 && c["output"] == 0))
+}
+
+/// Whether `m` is the first paid one of its family in `list` (newest first), not counting versions of another model
+/// such as "gpt-6-luna-fast".
+fn newest_of_its_kind(m: &Value, list: &Value) -> bool {
+    let list = || list.as_array().into_iter().flatten();
+    let id = |m: &Value| format!("{}/{}", m["providerID"], m["id"]).replace('"', "");
+    let version = |m: &Value| list().any(|o| id(m).starts_with(&format!("{}-", id(o))));
+    list()
+        .find(|o| {
+            (&o["providerID"], &o["family"]) == (&m["providerID"], &m["family"])
+                && !free(o)
+                && !version(o)
+        })
+        .is_some_and(|o| o["id"] == m["id"])
 }
 
 /// A file attached to the next message: its name and the content block sent with it.
@@ -297,11 +449,15 @@ impl Chat {
         content.push(json!({ "type": "text", "text": text }));
 
         let addr = server::ADDR.lock().unwrap().clone();
-        let mcp = json!({ "mcpServers": { "marker": { "type": "http", "url": format!("http://{addr}/mcp/agent/{file}") } } });
         let provider = self.provider;
-        let mut cmd = Command::new(provider.bin());
+        let url = format!("http://{addr}/mcp/agent/{file}");
+        let mut cmd = match provider {
+            Provider::OpenCode => opencode(&opencode_config(&url, &system(file))),
+            _ => Command::new(provider.bin()),
+        };
         let mut images = vec![]; // temp files, deleted when the turn ends
         let message = if provider == Provider::Claude {
+            let mcp = json!({ "mcpServers": { "marker": { "type": "http", "url": url } } });
             // Only marker's tools: no shell, no file access, no user settings or hooks.
             cmd.args([
                 "-p",
@@ -339,16 +495,23 @@ impl Chat {
             }
             json!({ "type": "user", "message": { "role": "user", "content": content } }).to_string()
         } else {
-            let mut prompt = system(file);
+            let mut prompt = match provider {
+                Provider::OpenCode => String::new(), // its agent has it
+                _ => system(file),
+            };
             for block in &content {
                 if let Some(t) = block["text"].as_str() {
                     prompt.push_str(&format!("\n\n{t}"));
                 } else if let Some(bytes) =
                     block["source"]["data"].as_str().and_then(render::unbase64)
                 {
-                    // Codex takes images as files.
-                    let path =
-                        std::env::temp_dir().join(format!("marker-{}", uuid::Uuid::new_v4()));
+                    // These two take images as files.
+                    let ext = block["source"]["media_type"]
+                        .as_str()
+                        .unwrap_or("image/png");
+                    let ext = ext.trim_start_matches("image/");
+                    let name = format!("marker-{}.{ext}", uuid::Uuid::new_v4());
+                    let path = std::env::temp_dir().join(name);
                     match std::fs::write(&path, bytes) {
                         Ok(()) => images.push(path),
                         Err(e) => self
@@ -357,15 +520,13 @@ impl Chat {
                     }
                 }
             }
-            let url = format!("http://{addr}/mcp/agent/{file}");
-            cmd.args(codex_args(
-                self.session.as_deref(),
-                &url,
-                &self.model,
-                &self.effort,
-                &images,
-            ));
-            prompt
+            let session = self.session.as_deref();
+            cmd.args(if provider == Provider::Codex {
+                codex_args(session, &url, &self.model, &self.effort, &images)
+            } else {
+                opencode_args(session, &self.title, &self.model, &self.effort, &images)
+            });
+            prompt.trim_start().to_string()
         };
         let spawned = cmd
             .current_dir(server::data_dir())
@@ -411,7 +572,59 @@ impl Chat {
                 let Ok(v) = serde_json::from_str::<Value>(&line) else {
                     continue;
                 };
-                if provider == Provider::Codex {
+                if provider == Provider::OpenCode {
+                    let part = &v["part"];
+                    let text = || part["text"].as_str().unwrap_or("").trim().to_string();
+                    match v["type"].as_str() {
+                        Some("step_start") => {
+                            if let Some(s) = v["sessionID"].as_str() {
+                                notify(Event::Session(s.into()));
+                            }
+                        }
+                        Some("text") if !text().is_empty() => notify(Event::Text(text())),
+                        Some("reasoning") if !text().is_empty() => {
+                            let at = |k: &str| part["time"][k].as_u64().unwrap_or(0);
+                            let secs = at("end").saturating_sub(at("start")) / 1000;
+                            notify(Event::Thought(text(), secs.max(1)));
+                        }
+                        // Reported once, when it's over.
+                        Some("tool_use") => {
+                            let id = part["id"].as_str().unwrap_or("").to_string();
+                            notify(Event::Tool {
+                                id: id.clone(),
+                                name: part["tool"]
+                                    .as_str()
+                                    .unwrap_or("tool")
+                                    .trim_start_matches("marker_")
+                                    .replace('_', " "),
+                                input: part["state"]["input"].to_string(),
+                            });
+                            notify(Event::ToolDone {
+                                id,
+                                failed: part["state"]["status"] == "error",
+                                image: part["state"]["metadata"]["content"]
+                                    .as_array()
+                                    .into_iter()
+                                    .flatten()
+                                    .find_map(|c| c["uri"].as_str()?.split_once(";base64,"))
+                                    .and_then(|(_, data)| thumbnail(data)),
+                            });
+                        }
+                        Some("step_finish") if part["reason"] != "tool-calls" => {
+                            notify(Event::Took(began.elapsed().as_millis() as u64));
+                        }
+                        Some("error") => {
+                            failed = true;
+                            notify(Event::Error(error_text(
+                                provider,
+                                v["error"]["message"]
+                                    .as_str()
+                                    .unwrap_or("OpenCode stopped with an error."),
+                            )));
+                        }
+                        _ => {}
+                    }
+                } else if provider == Provider::Codex {
                     match v["type"].as_str() {
                         Some("thread.started") => {
                             if let Some(s) = v["thread_id"].as_str() {
@@ -771,6 +984,34 @@ mod tests {
         }
         let resumed = codex_args(Some("thread-1"), "u", "", "", &[]);
         assert_eq!(resumed[..3], ["exec", "resume", "thread-1"]);
+    }
+
+    /// Shapes copied from OpenCode 2.6.7.
+    #[test]
+    fn opencode_lists_free_models_first_and_folds_away_versions() {
+        let m = |released: u8, id: &str, family: &str, cost: u8, tools: bool| {
+            json!({ "time": { "released": released }, "id": id, "name": id.to_uppercase(), "family": family, "enabled": true,
+                "providerID": if cost == 0 { "opencode" } else { "openai" },
+                "capabilities": { "tools": tools }, "cost": [{ "input": cost, "output": cost }],
+                "variants": [{ "id": "low" }, { "id": "high" }] })
+        };
+        let list = json!({ "data": [
+            m(1, "gpt-5.6-luna", "gpt-luna", 2, true), m(3, "gpt-6-luna-healthcare", "gpt-luna", 2, true),
+            m(2, "gpt-6-luna", "gpt-luna", 2, true), m(4, "gpt-audio", "gpt-audio", 2, false),
+            m(1, "big-pickle", "big-pickle", 0, true) ] });
+        let got = parse_models(Provider::OpenCode, &list.to_string());
+        let got: Vec<_> = got.iter().map(|m| (&*m.id, m.older)).collect();
+        let want = [
+            ("opencode/big-pickle", false),
+            ("openai/gpt-6-luna-healthcare", true),
+            ("openai/gpt-6-luna", false),
+            ("openai/gpt-5.6-luna", true),
+        ];
+        assert_eq!(got, want);
+        let a = opencode_args(None, "Hi", "opencode/x", "high", &[]);
+        assert!(a.contains(&"--model=opencode/x#high".into()), "{a:?}");
+        let rules = &opencode_config("u", "s")["agents"]["marker"]["permissions"];
+        assert_eq!(rules[0]["effect"], "deny");
     }
 
     /// Shapes copied from Claude Code 2.1.358 and Codex 0.180.0.
