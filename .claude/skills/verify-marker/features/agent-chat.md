@@ -1,10 +1,10 @@
 # Agent chat
 
-The `Agent` tab talks to the user's own Claude Code or Codex. The agent works on the open file, its edits show live, and the whole turn is one undo step.
+The `Agent` tab talks to the user's own Claude Code, Codex or OpenCode. The agent works on the open file, its edits show live, and the whole turn is one undo step.
 
 ## Sub-features
 
-- `agent-pick` picks a model: Claude Code or Codex, search, `Show more`, reasoning level.
+- `agent-pick` picks a model: Claude Code, Codex or OpenCode, search, `Show more`, reasoning level.
 - `agent-turn` sends a prompt and shows replies, tool rows and screenshots.
 - `agent-undo` undoes a whole turn with one Ctrl+Z.
 - `agent-errors` shows why a turn failed.

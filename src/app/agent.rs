@@ -1,6 +1,6 @@
-//! The Agent tab: your local Claude Code or Codex, working on this file over MCP. Laid out like Pen's agent: a chat
-//! picker and New button, suggestions and tips when empty, markdown replies, collapsible thoughts and tool
-//! rows with live status and screenshots, and a floating composer with attach, model picker and send.
+//! The Agent tab: your local Claude Code, Codex or OpenCode, working on this file over MCP. Laid out like Pen's
+//! agent: a chat picker and New button, suggestions and tips when empty, markdown replies, collapsible thoughts
+//! and tool rows with live status and screenshots, and a floating composer with attach, model picker and send.
 use super::{Workspace, left::icon, paint};
 use crate::agent::{self, Attachment, Model, Provider, Role};
 use gpui_kit::component::{
@@ -184,6 +184,9 @@ fn logo(p: Provider, cx: &App) -> Icon {
             .text_color(gpui_kit::rgb(0xD97757)),
         Provider::Codex => Icon::empty()
             .path("icons/logo-openai.svg")
+            .text_color(cx.theme().foreground),
+        Provider::OpenCode => Icon::empty()
+            .path("icons/logo-opencode.svg")
             .text_color(cx.theme().foreground),
     }
 }
@@ -428,7 +431,12 @@ fn empty_state(ws: &Workspace, cx: &mut Context<Workspace>) -> impl IntoElement 
         (
             Lucide::Terminal,
             runs_on.as_str(),
-            "It uses your login, not an API key, and can only touch this file.",
+            match provider {
+                Provider::OpenCode => {
+                    "Free models or your own OpenCode logins. It can only touch this file."
+                }
+                _ => "It uses your login, not an API key, and can only touch this file.",
+            },
         ),
     ] {
         col = col.child(
