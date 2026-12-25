@@ -338,20 +338,4 @@ impl Color32 {
         let m = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * t).round() as u8;
         Color32([0, 1, 2, 3].map(|i| m(self.0[i], o.0[i])))
     }
-    /// From hue, saturation and value in 0..1.
-    pub fn from_hsv(h: f32, s: f32, v: f32) -> Self {
-        let h = h.rem_euclid(1.0) * 6.0;
-        let (i, f) = (h.floor() as i32, h.fract());
-        let (p, q, t) = (v * (1.0 - s), v * (1.0 - s * f), v * (1.0 - s * (1.0 - f)));
-        let (r, g, b) = match i {
-            0 => (v, t, p),
-            1 => (q, v, p),
-            2 => (p, v, t),
-            3 => (p, q, v),
-            4 => (t, p, v),
-            _ => (v, p, q),
-        };
-        let c = |x: f32| (x * 255.0).round() as u8;
-        Color32::from_rgb(c(r), c(g), c(b))
-    }
 }

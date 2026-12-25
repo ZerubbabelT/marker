@@ -7,9 +7,8 @@ edition = "2024"
 anyhow = "1"
 # Text layout; GPUI shapes text with it on Linux, so the canvas and its layout agree.
 cosmic-text = "0.19"
-axum = { version = "0.8.9", features = ["ws"] }
+axum = "0.8.9"
 gpui-kit = "=0.9.0"
-futures-util = "0.3.34"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 # Already built for GPUI; rasterizes inserted SVGs.
 resvg = { version = "0.46", default-features = false, features = ["text"] }

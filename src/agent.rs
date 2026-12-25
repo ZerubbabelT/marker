@@ -1,5 +1,5 @@
 //! The built-in design agent, connected to this app's MCP server. Its edits arrive through
-//! `/mcp/agent/<file>` like any multiplayer client's (live, with an "Agent" cursor), and the desktop
+//! `/mcp/agent/<file>` live, with an "Agent" cursor, and the desktop
 //! collects them so each turn is one undo step.
 use crate::{render, server};
 use image::RgbaImage;
@@ -576,11 +576,7 @@ impl Chat {
             }
             images.iter().for_each(|p| drop(std::fs::remove_file(p)));
             notify(Event::Done);
-            app.broadcast(
-                &file,
-                CLIENT,
-                json!({ server::T: server::USER_LEFT, "clientId": "agent" }),
-            );
+            app.broadcast(&file, CLIENT, json!({ server::T: server::USER_LEFT }));
         });
     }
 
@@ -749,7 +745,8 @@ pub fn point_at(app: &server::App, args: &Value, content: &Value) {
     };
     let d = app.doc(file);
     if let Some(rect) = render::layout(&d, &id).rect(&id) {
-        let msg = json!({ server::T: server::CURSOR_MOVE, "x": rect.center().x, "y": rect.center().y, "clientId": "agent" });
+        let msg =
+            json!({ server::T: server::CURSOR_MOVE, "x": rect.center().x, "y": rect.center().y });
         app.broadcast(file, CLIENT, msg);
     }
 }

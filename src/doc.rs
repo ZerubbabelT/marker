@@ -20,11 +20,6 @@ pub fn new_file(id: &str) -> Value {
 /// The edit that undoes `edit` when applied right after it.
 pub fn invert(doc: &Value, edit: &Value) -> Value {
     let path = edit["path"].as_str().unwrap_or("");
-    let path = if edit["type"] == "splice" {
-        &path[..path.rfind('/').unwrap_or(0)]
-    } else {
-        path
-    };
     match doc.pointer(path) {
         Some(old) => json!({ "type": "add", "path": path, "value": old }),
         None => json!({ "type": "remove", "path": path }),
@@ -193,13 +188,10 @@ pub fn apply_edit(doc: &mut Value, edit: &Value) -> bool {
         .collect();
     let (last, parents) = parts.split_last().unwrap();
     match edit["type"].as_str() {
-        Some(t @ ("add" | "update")) => {
+        Some("add") => {
             let mut cur = doc;
             for (i, key) in parents.iter().enumerate() {
                 if child(cur, key).is_none() {
-                    if t == "update" {
-                        return false;
-                    }
                     let next = parts[i + 1].as_str();
                     let fresh = if next == "-" || next.parse::<usize>().is_ok() {
                         json!([])
@@ -227,21 +219,6 @@ pub fn apply_edit(doc: &mut Value, edit: &Value) -> bool {
                 },
                 _ => false,
             }
-        }
-        Some("splice") => {
-            let Some(Value::Array(a)) = walk(doc, parents) else {
-                return false;
-            };
-            let Ok(start) = last.parse::<usize>() else {
-                return false;
-            };
-            if start > a.len() {
-                return false;
-            }
-            let end = (start + edit["removedCount"].as_u64().unwrap_or(0) as usize).min(a.len());
-            let added = edit["added"].as_array().cloned().unwrap_or_default();
-            a.splice(start..end, added);
-            true
         }
         _ => false,
     }
@@ -790,26 +767,11 @@ mod tests {
             r#"<div data-id="a" data-component="Frame" style="width:100px;"><div data-id="t" data-component="Text" style="color:red;">hi &lt;3</div></div>"#
         );
 
-        // update must not create intermediates; add does
-        assert!(!apply_edit(
-            &mut d,
-            &json!({"type":"update","path":"/nodes/zz/styles/x","value":1})
-        ));
-        assert!(apply_edit(
-            &mut d,
-            &json!({"type":"update","path":"/nodes/a/styles/height","value":5})
-        ));
         assert!(apply_edit(
             &mut d,
             &json!({"type":"add","path":"/x/0","value":1})
         ));
         assert_eq!(d["x"], json!([1]));
-        assert!(apply_edit(
-            &mut d,
-            &json!({"type":"splice","path":"/pages/0","removedCount":1,"added":[{"id":"p2"}]})
-        ));
-        assert_eq!(d["pages"][0]["id"], "p2");
-
         for e in remove_node_edits(&d.clone(), "a") {
             assert!(apply_edit(&mut d, &e));
         }
@@ -845,7 +807,6 @@ mod tests {
             json!({"type":"add","path":"/nodes/dot/styles/background","value":"red"}),
             json!({"type":"remove","path":"/nodes/label"}),
             json!({"type":"add","path":"/pages/1","value":{"id":"p2"}}),
-            json!({"type":"splice","path":"/pages/0","removedCount":1,"added":[]}),
         ];
         let mut inv: Vec<Value> = edits
             .iter()

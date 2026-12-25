@@ -1,5 +1,5 @@
 //! The desktop app on GPUI + GPUI Kit: title bar with file tabs, the sidebar (agent, layers, components, theme),
-//! tool rail, canvas and properties, on top of the shared document + sync server.
+//! tool rail, canvas and properties, on top of the shared document and its server.
 mod agent;
 mod canvas;
 mod comments;
@@ -252,7 +252,7 @@ impl Workspace {
                 doc::welcome_file("welcome").to_string(),
             );
         }
-        // Background threads (sync server, agent) ask for a redraw through this. GPUI's test scheduler
+        // Background threads (server, agent) ask for a redraw through this. GPUI's test scheduler
         // rejects wakeups from other threads, so tests redraw by themselves instead.
         let wake: server::Wake = if cfg!(test) {
             Arc::new(|| {})
@@ -356,11 +356,6 @@ impl Workspace {
     fn close(&mut self, i: usize) {
         let t = self.tabs.remove(i);
         t.waker.abort();
-        self.server.broadcast(
-            &t.file,
-            t.client,
-            json!({ server::T: server::USER_LEFT, "clientId": t.client.to_string() }),
-        );
         self.active = match self.active {
             Some(a) if a > i => Some(a - 1),
             Some(a) if a == i => (!self.tabs.is_empty()).then(|| i.min(self.tabs.len() - 1)),

@@ -676,6 +676,13 @@ fn run_turn(ws: &Entity<Workspace>, cx: &mut VisualTestContext, prompt: &str) ->
     })
 }
 
+/// The same without the "Designed for 1s" row, which only a slow computer adds.
+fn codex_turn(ws: &Entity<Workspace>, cx: &mut VisualTestContext, prompt: &str) -> Vec<String> {
+    let mut said = run_turn(ws, cx, prompt);
+    said.retain(|s| !s.starts_with("Designed for"));
+    said
+}
+
 #[gpui_kit::test]
 fn a_codex_turn_runs_and_resumes(cx: &mut TestAppContext) {
     let (ws, cx, _g, _rt) = open(cx, "gpui-codex");
@@ -719,7 +726,7 @@ out({"type": "turn.completed", "usage": {}})
             })
         })
     });
-    let said = run_turn(&ws, cx, "Look");
+    let said = codex_turn(&ws, cx, "Look");
     assert_eq!(
         said,
         [
@@ -731,14 +738,14 @@ out({"type": "turn.completed", "usage": {}})
         ]
     );
     assert!(cx.update(|_, app| ws.read(app).agent.has_shot(0, 3)));
-    let said = run_turn(&ws, cx, "Again");
+    let said = codex_turn(&ws, cx, "Again");
     assert_eq!(
         said.last().unwrap(),
         r#"["t1", "gpt-6-luna", false, false]"#,
         "the chat is resumed"
     );
     // One error row, and none for the retry before it.
-    let said = run_turn(&ws, cx, "fail");
+    let said = codex_turn(&ws, cx, "fail");
     unsafe { std::env::remove_var("MARKER_CODEX") };
     assert_eq!(
         said[said.len() - 2..],

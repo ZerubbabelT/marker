@@ -153,7 +153,8 @@ pub struct Tab {
     /// Theme mode whose token values the Theme tab edits (None = the default mode).
     pub theme_mode: Option<String>,
     pub pages_open: bool,
-    pub cursors: HashMap<String, Pos2>,
+    /// Where the built-in agent is working, while a turn of its runs.
+    pub agent_cursor: Option<Pos2>,
     pub next_id: u64,
     /// What the undo step on top may still take in.
     pub last_commit: Option<Last>,
@@ -272,7 +273,7 @@ impl Tab {
             agent_turn: None,
             theme_mode: None,
             pages_open: true,
-            cursors: HashMap::new(),
+            agent_cursor: None,
             next_id: 0,
             last_commit: None,
             working: HashMap::new(),
@@ -308,7 +309,7 @@ impl Tab {
             .any(|at| at.elapsed().as_secs_f32() < until)
     }
 
-    /// Pull in edits and presence from other clients.
+    /// Pull in edits, and the agent's cursor, from other clients.
     pub fn poll(&mut self) {
         let done: Vec<String> = self
             .working
@@ -363,15 +364,10 @@ impl Tab {
                 }
                 Some(server::CURSOR_MOVE) => {
                     if let (Some(x), Some(y)) = (m["x"].as_f64(), m["y"].as_f64()) {
-                        self.cursors.insert(
-                            m["clientId"].as_str().unwrap_or("").to_string(),
-                            Pos2::new(x as f32, y as f32),
-                        );
+                        self.agent_cursor = Some(Pos2::new(x as f32, y as f32));
                     }
                 }
-                Some(server::USER_LEFT) => {
-                    self.cursors.remove(m["clientId"].as_str().unwrap_or(""));
-                }
+                Some(server::USER_LEFT) => self.agent_cursor = None,
                 _ => {}
             }
         }

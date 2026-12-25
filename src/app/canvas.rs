@@ -6,7 +6,6 @@ use crate::text::FontId;
 use crate::{
     canvas::{self, Cam},
     editor::{
-        cursor_color,
         edit::{
             DropTarget, create_at, drop_edits, drop_target, finish_editing, layer_handle_at, pick,
             start_editing,
@@ -15,7 +14,6 @@ use crate::{
         tab::{Drag, SizeMode, Tab, Tool, size_mode},
         zoom_at,
     },
-    server,
 };
 use gpui_kit::{
     App, Bounds, Context, CursorStyle, DispatchPhase, Entity, Hitbox, HitboxBehavior, IntoElement,
@@ -338,13 +336,10 @@ impl Workspace {
         } else if self.canvas.pointer.take().is_none() {
             return;
         }
-        let srv = self.server.clone();
         let Some(i) = self.active else { return };
         let world = self.world(p);
         if let Some(w) = world.filter(|_| inside) {
-            let tab = &mut self.tabs[i];
-            tab.last_world = Some(w);
-            srv.broadcast(&tab.file, tab.client, json!({ server::T: server::CURSOR_MOVE, "x": w.x, "y": w.y, "clientId": tab.client.to_string() }));
+            self.tabs[i].last_world = Some(w);
         }
         // Hover target
         let deep = cmd(&e.modifiers);
@@ -1270,13 +1265,8 @@ fn overlays(painter: &Painter, tab: &Tab, sc: Cam, world: Option<Pos2>, alt: boo
             measure_line(painter, sc.pos(a), sc.pos(b), GUIDE, a.distance(b));
         }
     }
-    for (id, p) in &tab.cursors {
-        let p = sc.pos(*p);
-        let c = if id == "agent" {
-            COMPONENT
-        } else {
-            cursor_color(id)
-        };
+    if let Some(p) = tab.agent_cursor {
+        let p = sc.pos(p);
         painter.add(Shape::convex_polygon(
             vec![
                 p,
@@ -1284,15 +1274,13 @@ fn overlays(painter: &Painter, tab: &Tab, sc: Cam, world: Option<Pos2>, alt: boo
                 p + Vec2::new(4.5, 12.0),
                 p + Vec2::new(11.0, 11.0),
             ],
-            c,
+            COMPONENT,
             Stroke::new(1.0, Color32::WHITE),
         ));
-        if id == "agent" {
-            let g = crate::text::line("Agent", FontId::proportional(12.0), Color32::WHITE);
-            let r = Rect::from_min_size(p + Vec2::new(12.0, 14.0), g.size() + Vec2::new(12.0, 6.0));
-            painter.rect_filled(r, 5.0, c);
-            painter.galley(r.min + Vec2::new(6.0, 3.0), g);
-        }
+        let g = crate::text::line("Agent", FontId::proportional(12.0), Color32::WHITE);
+        let r = Rect::from_min_size(p + Vec2::new(12.0, 14.0), g.size() + Vec2::new(12.0, 6.0));
+        painter.rect_filled(r, 5.0, COMPONENT);
+        painter.galley(r.min + Vec2::new(6.0, 3.0), g);
     }
 }
 
