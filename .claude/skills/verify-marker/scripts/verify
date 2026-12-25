@@ -37,10 +37,14 @@ launch() { # launch [binary] [port]
   ss -ltn "sport = :$port" | grep -q LISTEN && die "port $port is taken; pass another: verify launch '' 39981"
   mkdir -p "$run/data/marker" "$out"
   [ -z "${VERIFY_SEED:-}" ] || cp -r "$VERIFY_SEED"/. "$run/data/marker/" # files to start with
-  setsid Xvfb -displayfd 3 -screen 0 1500x940x24 3>"$run/display" >/dev/null 2>&1 &
-  local x=$!
-  for n in $(seq 50); do [ -s "$run/display" ] && break; sleep .1; done
-  DISPLAY=:$(cat "$run/display")
+  # Not -displayfd: that ignores locks and takes :0 from a Wayland desktop, whose X11 apps then open in here.
+  local x d=90
+  while [ -e "/tmp/.X$d-lock" ] || [ -e "/tmp/.X11-unix/X$d" ]; do d=$((d + 1)); done
+  DISPLAY=:$d
+  setsid Xvfb "$DISPLAY" -screen 0 1500x940x24 >/dev/null 2>&1 &
+  x=$!
+  for n in $(seq 50); do [ -S "/tmp/.X11-unix/X$d" ] && break; sleep .1; done
+  kill -0 "$x" 2>/dev/null || die "Xvfb didn't start on $DISPLAY"
   # Its own data and export folders and port, no Wayland (that would open on the user's screen), and 100% app zoom so
   # the coordinates in features/ hold.
   env -u WAYLAND_DISPLAY DISPLAY="$DISPLAY" XDG_DATA_HOME="$run/data" MARKER_EXPORT_DIR="$out" ADDR="127.0.0.1:$port" \
@@ -94,7 +98,7 @@ stop() {
   load
   local n
   ours "$pid" "$bin" && kill "$pid" || true
-  for n in $(seq 50); do ours "$pid" "$bin" || break; sleep .1; done # until it has let go of its port
+  for n in $(seq 100); do ss -ltnH "sport = :$port" | grep -q . || break; sleep .1; done # it lets go of its port last
   ours "$xpid" "$xbin" && kill "$xpid" || true
   rm -rf "$run"
   echo "stopped; evidence kept in $out"
