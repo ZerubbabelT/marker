@@ -1,0 +1,22 @@
+# Maintainer: ZerubbabelT <https://github.com/ZerubbabelT>
+# The release workflow fills in the version and checksum and pushes this to the AUR.
+pkgname=marker-design-bin
+pkgver=@VERSION@
+pkgrel=1
+pkgdesc='Design canvas for coding agents'
+arch=('x86_64')
+url='https://github.com/ZerubbabelT/marker'
+license=('MIT')
+depends=('glibc' 'libgcc' 'libxcb' 'libxkbcommon' 'libxkbcommon-x11' 'wayland' 'vulkan-icd-loader' 'curl' 'hicolor-icon-theme')
+optdepends=('vulkan-driver: draw with the graphics card')
+provides=("marker-design=$pkgver")
+conflicts=('marker-design')
+options=('!strip' '!debug')
+source=("$pkgname-$pkgver.deb::$url/releases/download/v$pkgver/marker-linux-x86_64.deb")
+sha256sums=('@SHA256@')
+
+package() {
+  bsdtar -xf data.tar.* -C "$pkgdir"
+  install -Dm644 "$pkgdir/usr/share/doc/marker-design/copyright" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  rm -r "$pkgdir/usr/share/doc"
+}

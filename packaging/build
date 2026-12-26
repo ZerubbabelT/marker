@@ -1,0 +1,74 @@
+#!/usr/bin/env bash
+# Packs target/release/marker for a release: the bare binary, an AppImage and a .deb, each with its .sha256, in dist/.
+# Usage: packaging/build   (x86_64; needs patchelf, dpkg-deb, objdump and curl)
+#
+# In packages the command is `marker-design`: Arch already has a `marker` package with /usr/bin/marker.
+# The app menu entry stays `marker.desktop`, the name Wayland looks up for the window's app id.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+bin=target/release/marker
+version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+out=$PWD/dist
+work=$(mktemp -d)
+trap 'rm -r "$work"' EXIT
+mkdir -p "$out"
+
+# The tree both packages share.
+tree=$work/tree
+install -Dm755 "$bin" "$tree/usr/bin/marker-design"
+install -Dm644 packaging/marker.desktop "$tree/usr/share/applications/marker.desktop"
+install -Dm644 assets/marker.svg "$tree/usr/share/icons/hicolor/scalable/apps/marker-design.svg"
+install -Dm644 LICENSE "$tree/usr/share/doc/marker-design/copyright"
+
+install -m755 "$bin" "$out/marker-linux-x86_64"
+
+# .deb: the C library it needs is whatever this build linked against.
+glibc=$(objdump -T "$bin" | grep -o 'GLIBC_[0-9.]*' | sort -Vu | tail -1 | cut -d_ -f2)
+deb=$work/deb
+cp -r "$tree" "$deb"
+mkdir "$deb/DEBIAN"
+cat > "$deb/DEBIAN/control" <<CONTROL
+Package: marker-design
+Version: $version
+Architecture: amd64
+Maintainer: ZerubbabelT <noreply@github.com>
+Installed-Size: $(du -sk "$tree" | cut -f1)
+Depends: libc6 (>= $glibc), libgcc-s1, libxcb1, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libvulkan1, curl
+Recommends: mesa-vulkan-drivers, libegl1
+Section: graphics
+Priority: optional
+Homepage: https://github.com/ZerubbabelT/marker
+Description: Design canvas for coding agents
+CONTROL
+dpkg-deb --root-owner-group --build "$deb" "$out/marker-linux-x86_64.deb"
+
+# AppImage: also carries the libraries a desktop may lack. libxcb and the graphics libraries must be the system's own.
+# Found through the binary's rpath, not LD_LIBRARY_PATH, so the agents and tools marker starts don't get them.
+dir=$work/AppDir
+cp -r "$tree" "$dir"
+mkdir "$dir/usr/lib"
+for lib in libxkbcommon.so.0 libxkbcommon-x11.so.0 libxcb-xkb.so.1; do
+  cp -L "$(ldd "$bin" | awk -v l="$lib" '$1 == l { print $3 }')" "$dir/usr/lib/"
+done
+patchelf --force-rpath --set-rpath '$ORIGIN/../lib' "$dir/usr/bin/marker-design"
+patchelf --force-rpath --set-rpath '$ORIGIN' "$dir"/usr/lib/*.so.*
+ln -s usr/bin/marker-design "$dir/AppRun"
+ln -s usr/share/applications/marker.desktop "$dir/marker.desktop"
+ln -s usr/share/icons/hicolor/scalable/apps/marker-design.svg "$dir/marker-design.svg"
+
+github=https://github.com/AppImage
+curl -fsSL -o "$work/appimagetool" "$github/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage"
+curl -fsSL -o "$work/runtime" "$github/type2-runtime/releases/download/20251108/runtime-x86_64"
+sha256sum --check --quiet <<SUMS
+ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0  $work/appimagetool
+2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d  $work/runtime
+SUMS
+chmod +x "$work/appimagetool"
+# Extract and run: CI machines have no FUSE.
+ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 "$work/appimagetool" --no-appstream --runtime-file "$work/runtime" "$dir" "$out/marker-linux-x86_64.AppImage"
+
+cd "$out"
+for f in marker-linux-x86_64 marker-linux-x86_64.deb marker-linux-x86_64.AppImage; do
+  sha256sum "$f" > "$f.sha256"
+done

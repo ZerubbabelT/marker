@@ -1,6 +1,6 @@
 name: Release
 
-# Push a tag like v0.1.0 → builds marker and attaches the Linux binary to a GitHub Release.
+# Push a tag like v0.1.0 → builds marker and attaches the Linux binary, AppImage and .deb to a GitHub Release, then updates the AUR package.
 on:
   push:
     tags: ["v*"]
@@ -10,11 +10,12 @@ permissions:
 
 jobs:
   release:
-    runs-on: ubuntu-latest
+    # The oldest Linux it should start on: a build only runs on a C library as new as its own.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - name: Linux deps
-        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev libfontconfig-dev libvulkan1 libasound2-dev
+        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev libfontconfig-dev libvulkan1 libasound2-dev patchelf
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Verify tag matches package version
@@ -23,10 +24,47 @@ jobs:
           package_version="$(cargo metadata --no-deps --format-version 1 | python3 -c 'import json,sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"] == "marker"))')"
           test "$tag_version" = "$package_version"
       - run: cargo build --release --locked
+      - run: packaging/build
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/* --generate-notes
+
+  # Needs the repo secret AUR_SSH_KEY: the private half of the key added to the AUR account. Without it, this only
+  # checks that the package builds.
+  aur:
+    needs: release
+    runs-on: ubuntu-24.04
+    container: archlinux:base-devel
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - run: pacman -Syu --noconfirm git openssh
+      - name: Build the package
         run: |
-          cp target/release/marker marker-linux-x86_64
-          sha256sum marker-linux-x86_64 > marker-linux-x86_64.sha256
-          gh release create "$GITHUB_REF_NAME" marker-linux-x86_64 marker-linux-x86_64.sha256 --generate-notes
+          version="${GITHUB_REF_NAME#v}"
+          sum="$(curl -fsSL "https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/marker-linux-x86_64.deb.sha256" | cut -d' ' -f1)"
+          useradd -m build
+          install -d -o build /pkg
+          sed "s/@VERSION@/$version/; s/@SHA256@/$sum/" packaging/aur/PKGBUILD > /pkg/PKGBUILD
+          cd /pkg
+          runuser -u build -- makepkg --nodeps
+          runuser -u build -- makepkg --printsrcinfo > .SRCINFO
+      - name: Push to the AUR
+        env:
+          AUR_SSH_KEY: ${{ secrets.AUR_SSH_KEY }}
+        run: |
+          if [ -z "$AUR_SSH_KEY" ]; then echo "No AUR_SSH_KEY: not published"; exit 0; fi
+          install -dm700 /root/.ssh
+          printf '%s\n' "$AUR_SSH_KEY" > /root/.ssh/aur
+          chmod 600 /root/.ssh/aur
+          # The AUR's published host key, https://aur.archlinux.org
+          echo 'aur.archlinux.org ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEuBKrPzbawxA/k2g6NcyV5jmqwJ2s+zpgZGZ7tpLIcN' > /root/.ssh/known_hosts
+          export GIT_SSH_COMMAND='ssh -i /root/.ssh/aur -o UserKnownHostsFile=/root/.ssh/known_hosts'
+          git clone ssh://aur@aur.archlinux.org/marker-design-bin.git /aur
+          cp /pkg/PKGBUILD /pkg/.SRCINFO /aur/
+          cd /aur
+          git add PKGBUILD .SRCINFO
+          git -c user.name=marker -c user.email=noreply@github.com commit -m "$GITHUB_REF_NAME"
+          git push origin HEAD:master

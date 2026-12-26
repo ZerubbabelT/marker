@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Marker
+Comment=Design canvas for coding agents
+Exec=marker-design
+Icon=marker-design
+StartupWMClass=marker
+Categories=Graphics;
+Terminal=false
