@@ -182,12 +182,20 @@ fn labels(tab: &Tab, sc: Cam) -> Vec<(String, Rect, String)> {
         .iter()
         .filter(|i| i.depth == 0 && !tab.is_text(&i.id))
         .map(|i| {
-            let label = tab.doc["nodes"][i.id.as_str()]["label"]
+            let name = tab.doc["nodes"][i.id.as_str()]["label"]
                 .as_str()
-                .unwrap_or("")
-                .to_string();
-            let g = crate::text::line(label.clone(), FontId::proportional(13.0), DIM);
+                .unwrap_or("");
+            let measure = |s: &str| crate::text::line(s, FontId::proportional(13.0), DIM);
+            let (mut label, mut g) = (name.to_string(), measure(name));
             let r = sc.to_screen(i.rect);
+            // No wider than its artboard, or it runs into the next one's name.
+            let mut fits = name.chars().count();
+            while g.size().x > r.width() && fits > 0 {
+                fits = (fits - 1).min((fits as f32 * r.width() / g.size().x) as usize);
+                let cut: String = name.chars().take(fits).collect();
+                label = format!("{}\u{2026}", cut.trim_end());
+                g = measure(&label);
+            }
             (
                 i.id.clone(),
                 Rect::from_min_size(Pos2::new(r.left(), r.top() - g.size().y - 7.0), g.size()),

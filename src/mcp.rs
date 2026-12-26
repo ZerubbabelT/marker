@@ -1,6 +1,7 @@
 //! MCP over Streamable HTTP (JSON responses).
 //! Tools turn into the same JSON-pointer edits the editor sends, so open tabs update live.
 use crate::canvas::PageLayout;
+use crate::geom::{Pos2, Rect, Vec2};
 use crate::{doc, html, render, server::App};
 use axum::{
     Json,
@@ -89,6 +90,8 @@ fn respond(
                 Nodes are CSS boxes: styles are camelCase CSS properties (numbers become px). \
                 Build layouts with flexbox (display:flex, flexDirection, gap, padding, flexWrap, flexGrow, width:'100%') \
                 so frames reflow when resized; use position:absolute only for overlapping decoration. \
+                New artboards get a free place in rows of about four, so don't set their left or top. If you do arrange \
+                them, use rows instead of one long line, and check get_basic_info so none overlap. \
                 Omit fileId to use the file open in the app."
         })),
         "ping" => Ok(json!({})),
@@ -143,7 +146,7 @@ pub fn tools() -> Value {
     json!([
         tool(
             "get_basic_info",
-            "List pages and their artboards with sizes.",
+            "List pages and their artboards with sizes and places.",
             json!({}),
             &[]
         ),
@@ -161,7 +164,7 @@ pub fn tools() -> Value {
         ),
         tool(
             "create_artboard",
-            "Create a top-level artboard (Frame) on a page (default: the first).",
+            "Create a top-level artboard (Frame) on a page (default: the first). Leave out left and top: marker puts it in the next free place, in rows.",
             json!({ "name": { "type": "string" }, "styles": styles, "pageId": { "type": "string" } }),
             &[]
         ),
@@ -205,7 +208,7 @@ pub fn tools() -> Value {
         ),
         tool(
             "duplicate_nodes",
-            "Copy nodes (with their subtrees) right after themselves; artboards go beside the original.",
+            "Copy nodes (with their subtrees) right after themselves; artboards go beside the original, or in the next free place.",
             json!({ "nodeIds": ids }),
             &["nodeIds"]
         ),
@@ -345,7 +348,12 @@ fn call_text(app: &App, from: u64, name: &str, a: &Value) -> Result<String, Stri
                 let pid = p["id"].as_str().unwrap_or("");
                 let boards: Vec<Value> = doc::children(&d, pid).iter().map(|c| {
                     let n = &d["nodes"][c];
-                    json!({ "id": c, "name": n["label"], "width": n["styles"]["width"], "height": n["styles"]["height"] })
+                    let mut board = json!({ "id": c, "name": n["label"], "width": n["styles"]["width"], "height": n["styles"]["height"] });
+                    if let Some(r) = layout_of(c).rect(c) {
+                        board["left"] = json!(r.left().round());
+                        board["top"] = json!(r.top().round());
+                    }
+                    board
                 }).collect();
                 json!({ "id": pid, "name": p["label"], "artboards": boards })
             }).collect();
@@ -368,7 +376,7 @@ fn call_text(app: &App, from: u64, name: &str, a: &Value) -> Result<String, Stri
                 Some(id) => return Err(format!("No page {id}")),
                 None => page,
             };
-            let mut styles = json!({ "left": free_left(&d, &page), "top": 0, "width": 1440, "height": 900,
+            let mut styles = json!({ "width": 1440, "height": 900,
                 "background": "#ffffff", "display": "flex", "flexDirection": "column" });
             merge(&mut styles, &a["styles"]);
             let id = new_id();
@@ -376,6 +384,10 @@ fn call_text(app: &App, from: u64, name: &str, a: &Value) -> Result<String, Stri
             if let Some(label) = a["name"].as_str() {
                 e[0]["value"]["label"] = json!(label);
             }
+            let at = &e[0]["value"]["styles"];
+            let at = at["left"].as_f64().zip(at["top"].as_f64());
+            let at = at.map(|(x, y)| Pos2::new(x as f32, y as f32));
+            place_artboards(&d, &page, &mut e, &[(id.clone(), at)]);
             app.apply_synced(file, from, e);
             return Ok(format!("Created artboard {id}"));
         }
@@ -427,23 +439,15 @@ fn call_text(app: &App, from: u64, name: &str, a: &Value) -> Result<String, Stri
                 return Err("No elements in html".into());
             }
             if is_page(&parent) {
-                let mut left = free_left(&d, &parent);
-                for r in &roots {
-                    let i = edits
-                        .iter()
-                        .position(|e| e["path"] == format!("/nodes/{r}"))
-                        .unwrap();
-                    let st = &mut edits[i]["value"]["styles"];
-                    st["left"] = json!(left);
-                    st["top"] = json!(0);
-                    left += st["width"].as_f64().unwrap_or(1440.0) + 80.0;
-                }
+                let new: Vec<_> = roots.iter().map(|r| (r.clone(), None)).collect();
+                place_artboards(&d, &parent, &mut edits, &new);
             }
             let n = app.apply_synced(file, from, edits);
             return Ok(json!({ "created": roots, "edits": n }).to_string());
         }
         "duplicate_nodes" => {
             let (mut edits, mut created) = (vec![], vec![]);
+            let mut boards: HashMap<String, Vec<_>> = HashMap::new();
             for id in id_list()? {
                 let Some(parent) = crate::canvas::parent_of(&d, &id) else {
                     continue;
@@ -455,7 +459,6 @@ fn call_text(app: &App, from: u64, name: &str, a: &Value) -> Result<String, Stri
                     .and_then(|i| sibs.get(i + 1))
                     .and_then(|s| doc::sort_key(&d, s));
                 let key = doc::key_between(doc::sort_key(&d, &id).as_deref(), next.as_deref());
-                let first = edits.len();
                 created.push(doc::copy_subtree(
                     &d,
                     &id,
@@ -467,8 +470,13 @@ fn call_text(app: &App, from: u64, name: &str, a: &Value) -> Result<String, Stri
                 if is_page(&parent)
                     && let Some(r) = layout_of(&id).rect(&id)
                 {
-                    edits[first]["value"]["styles"]["left"] = json!((r.right() + 80.0).round());
+                    let beside = Pos2::new((r.right() + GAP).round(), r.top().round());
+                    let copy = created.last().unwrap().clone();
+                    boards.entry(parent).or_default().push((copy, Some(beside)));
                 }
+            }
+            for (page, new) in boards {
+                place_artboards(&d, &page, &mut edits, &new);
             }
             let n = app.apply_synced(file, from, edits);
             return Ok(json!({ "created": created, "edits": n }).to_string());
@@ -601,16 +609,70 @@ fn tree(d: &Value, id: &str, depth: usize, out: &mut String) {
     }
 }
 
-/// Where a new artboard goes: 80 px to the right of everything on the page.
-fn free_left(d: &Value, page: &str) -> f64 {
-    doc::children(d, page)
+/// Between artboards in a row.
+const GAP: f32 = 80.0;
+/// Between rows, with room for the names above them.
+const ROW_GAP: f32 = 200.0;
+/// A row ends here: four desktop screens.
+const ROW: f32 = 4.0 * 1440.0 + 3.0 * GAP;
+
+/// Gives the artboards `edits` creates a place: the one asked for if it's free, else the next in the last row,
+/// else a new row. So a page fills like a grid, and nothing lands on something else.
+fn place_artboards(d: &Value, page: &str, edits: &mut [Value], new: &[(String, Option<Pos2>)]) {
+    let mut after = d.clone();
+    for e in edits.iter() {
+        doc::apply_edit(&mut after, e);
+    }
+    let layout = crate::canvas::layout_page(&after, page);
+    let mut taken: Vec<Rect> = doc::children(d, page)
         .iter()
-        .filter_map(|c| {
-            let s = &d["nodes"][c]["styles"];
-            Some(s["left"].as_f64()? + s["width"].as_f64().unwrap_or(1440.0) + 80.0)
-        })
-        .reduce(f64::max)
-        .unwrap_or(0.0)
+        .filter_map(|c| layout.rect(c))
+        .collect();
+    for (id, asked) in new {
+        let Some(size) = layout.rect(id).map(|r| r.size()) else {
+            continue;
+        };
+        let free = |at: &Pos2| {
+            let r = Rect::from_min_size(*at, size);
+            !taken.iter().any(|t| {
+                r.left() < t.right()
+                    && t.left() < r.right()
+                    && r.top() < t.bottom()
+                    && t.top() < r.bottom()
+            })
+        };
+        let at = asked
+            .filter(free)
+            .unwrap_or_else(|| next_spot(&taken, size));
+        taken.push(Rect::from_min_size(at, size));
+        let path = format!("/nodes/{id}");
+        if let Some(e) = edits.iter_mut().find(|e| e["path"] == path) {
+            e["value"]["styles"]["left"] = json!(at.x);
+            e["value"]["styles"]["top"] = json!(at.y);
+        }
+    }
+}
+
+fn next_spot(taken: &[Rect], size: Vec2) -> Pos2 {
+    let Some(last) = taken
+        .iter()
+        .copied()
+        .reduce(|a, b| if b.top() > a.top() { b } else { a })
+    else {
+        return Pos2::ZERO;
+    };
+    let start = taken.iter().map(|r| r.left()).fold(f32::MAX, f32::min);
+    let bottom = taken.iter().map(|r| r.bottom()).fold(f32::MIN, f32::max);
+    // The last row: everything the new one would stand beside.
+    let row = taken
+        .iter()
+        .filter(|r| r.top() < last.top() + size.y && last.top() < r.bottom());
+    let left = row.map(|r| r.right()).fold(f32::MIN, f32::max) + GAP;
+    if left + size.x - start <= ROW {
+        Pos2::new(left.round(), last.top().round())
+    } else {
+        Pos2::new(start.round(), (bottom + ROW_GAP).round())
+    }
 }
 
 #[cfg(test)]
