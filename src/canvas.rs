@@ -1020,14 +1020,15 @@ fn paint_gradient(
     let key = format!("gradient:{}:{w}x{h}:{opacity}:{}", g.css(), tokens.len());
     let Some(img) = crate::draw::cached(&key, || {
         let area = Rect::from_min_size(Pos2::ZERO, Vec2::new(w as f32, h as f32));
-        Some(image::RgbaImage::from_fn(w as u32, h as u32, |x, y| {
+        let img = image::RgbaImage::from_fn(w as u32, h as u32, |x, y| {
             let q = Pos2::new(x as f32 + 0.5, y as f32 + 0.5);
             image::Rgba(
                 g.color_at(g.t(area, q), tokens)
                     .gamma_multiply(opacity)
                     .to_srgba_unmultiplied(),
             )
-        }))
+        });
+        Some(crate::draw::Source::Made(img))
     }) else {
         return;
     };
@@ -1049,28 +1050,11 @@ fn gradient_texture(rect: Rect, opacity: f32, max: f32) -> (usize, usize, f32) {
     (side(rect.width()), side(rect.height()), opacity)
 }
 
-/// Longest side a decoded image keeps: a 6000×4000 photo would otherwise hold 96 MB for the whole session.
-const MAX_TEXTURE: u32 = 4096;
-
-/// Decoded image for an asset URL (None if it can't be read).
+/// The image at an asset URL (None if it can't be read).
 fn texture(url: &str) -> Option<std::sync::Arc<crate::draw::Image>> {
     crate::draw::cached(url, || {
-        let bytes = std::fs::read(crate::server::asset_path(url)?).ok()?;
-        Some(fit_texture(image::load_from_memory(&bytes).ok()?))
+        crate::draw::Source::file(crate::server::asset_path(url)?)
     })
-}
-
-fn fit_texture(img: image::DynamicImage) -> image::RgbaImage {
-    if img.width().max(img.height()) > MAX_TEXTURE {
-        img.resize(
-            MAX_TEXTURE,
-            MAX_TEXTURE,
-            image::imageops::FilterType::Triangle,
-        )
-        .to_rgba8()
-    } else {
-        img.to_rgba8()
-    }
 }
 
 /// Draw an image fill with `backgroundSize` cover (default), contain, or anything else = stretch.
@@ -1079,7 +1063,8 @@ fn paint_image(p: &Painter, url: &str, fit: &str, rect: Rect, r: CornerRadius, o
         p.rect_filled(rect, r, Color32::from_gray(200).gamma_multiply(opacity));
         return;
     };
-    let size = Vec2::new(tex.rgba.width() as f32, tex.rgba.height() as f32);
+    let [w, h] = tex.size();
+    let size = Vec2::new(w as f32, h as f32);
     let full = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
     let (dest, uv) = match fit {
         "contain" => {
@@ -1905,14 +1890,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn big_photos_are_decoded_no_larger_than_the_cap() {
-        let big = image::DynamicImage::new_rgba8(super::MAX_TEXTURE * 2, 100);
-        let t = super::fit_texture(big);
-        assert_eq!((t.width(), t.height()), (super::MAX_TEXTURE, 50));
-        let small = super::fit_texture(image::DynamicImage::new_rgba8(640, 480));
-        assert_eq!((small.width(), small.height()), (640, 480));
-    }
     use serde_json::json;
 
     #[test]
