@@ -32,7 +32,7 @@ cat > "$deb/DEBIAN/control" <<CONTROL
 Package: marker-design
 Version: $version
 Architecture: amd64
-Maintainer: Marker <noreply@github.com>
+Maintainer: ZerubbabelT <noreply@github.com>
 Installed-Size: $(du -sk "$tree" | cut -f1)
 Depends: libc6 (>= $glibc), libgcc-s1, libxcb1, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libvulkan1, curl
 Recommends: mesa-vulkan-drivers, libegl1
