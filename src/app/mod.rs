@@ -95,6 +95,7 @@ actions!(
         NudgeUpBig,
         NudgeDownBig,
         NewFile,
+        Save,
         CtrlZoomIn,
         CtrlZoomOut,
         CtrlZoomReset,
@@ -170,6 +171,7 @@ fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("shift-up", NudgeUpBig, c),
         KeyBinding::new("shift-down", NudgeDownBig, c),
         KeyBinding::new("ctrl-n", NewFile, None),
+        KeyBinding::new("ctrl-s", Save, None),
     ];
     for (i, key) in agent::PICK_KEYS.into_iter().enumerate() {
         keys.push(KeyBinding::new(
@@ -222,6 +224,8 @@ pub struct Workspace {
     /// Text fields by key, with the value each last committed (Enter or leaving the field).
     fields: HashMap<String, Entity<InputState>>,
     committed: HashMap<String, String>,
+    /// The field with typed text that isn't committed yet.
+    typing: Option<String>,
     /// Color pickers by key, and the color each last picked.
     pickers: HashMap<String, Entity<gpui_kit::component::color_picker::ColorPickerState>>,
     picked: HashMap<String, crate::geom::Color32>,
@@ -295,6 +299,7 @@ impl Workspace {
             root_focus: cx.focus_handle(),
             fields: HashMap::new(),
             committed: HashMap::new(),
+            typing: None,
             pickers: HashMap::new(),
             picked: HashMap::new(),
             sliders: HashMap::new(),
@@ -361,6 +366,14 @@ impl Workspace {
         self.open(&files::new_id());
     }
 
+    /// What takes the keys when no text field does.
+    fn home_focus(&self) -> &FocusHandle {
+        match self.active {
+            Some(_) => &self.canvas_focus,
+            None => &self.root_focus,
+        }
+    }
+
     /// Save the text being typed in every open file.
     fn finish_typing(&mut self) {
         for t in &mut self.tabs {
@@ -396,11 +409,26 @@ impl Workspace {
                 self._subs.push(cx.subscribe_in(
                     &s,
                     window,
-                    move |ws, s, e: &InputEvent, _, cx| {
+                    move |ws, s, e: &InputEvent, window, cx| {
+                        if matches!(e, InputEvent::Change) {
+                            ws.typing = Some(k.clone());
+                        }
                         if matches!(e, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                            ws.typing.take_if(|t| *t == k);
                             ws.committed
                                 .insert(k.clone(), s.read(cx).value().to_string());
                             cx.notify();
+                        }
+                        if matches!(e, InputEvent::Blur) {
+                            // It comes at the end of a draw, where `notify` does nothing.
+                            let k = k.clone();
+                            cx.on_next_frame(window, |_, window, cx| {
+                                cx.notify();
+                                // Nobody took it: its layer is gone. It mustn't change that layer later.
+                                cx.on_next_frame(window, move |ws, _, _| {
+                                    ws.committed.remove(&k);
+                                });
+                            });
                         }
                     },
                 ));
@@ -410,11 +438,24 @@ impl Workspace {
         };
         let typed = self.committed.remove(key).filter(|v| v != current);
         let focused = gpui_kit::Focusable::focus_handle(state.read(cx), cx).is_focused(window);
-        if !focused && typed.is_none() && state.read(cx).value() != current {
+        // `Blur` comes a frame after the focus is gone; the typed text has to last until then.
+        let typing = self.typing.as_deref() == Some(key);
+        if !focused && !typing && typed.is_none() && state.read(cx).value() != current {
             let v = current.to_string();
             state.update(cx, |s, cx| s.set_value(v, window, cx));
         }
         (state, typed)
+    }
+
+    /// Commits what's typed in a field, if anything, like Enter. The next draw applies it.
+    fn commit_typed(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(key) = self.typing.take() else {
+            return false;
+        };
+        let text = self.fields[&key].read(cx).value().to_string();
+        self.committed.insert(key, text);
+        cx.notify();
+        true
     }
 
     /// `factor` None = back to 100%.
@@ -717,7 +758,11 @@ impl Workspace {
             .context_menu(move |menu, window, cx| canvas_menu(menu, &entity, &focus, window, cx))
     }
 
-    fn title_bar(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn title_bar(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let entity = cx.entity();
         let active = self.active;
         let mut bar = h_flex().gap_1().items_center().text_size(px(12.)).child(
@@ -761,7 +806,7 @@ impl Workspace {
                 file_tab(
                     "dashboard",
                     "icons/layout-dashboard.svg",
-                    "Dashboard".into(),
+                    "Dashboard",
                     active.is_none(),
                     cx,
                 )
@@ -771,13 +816,27 @@ impl Workspace {
                 })),
             )
             .child(div().w_px().h(px(16.)).mx(px(2.)).bg(cx.theme().border));
-        for (i, t) in self.tabs.iter().enumerate() {
-            let group = SharedString::from(format!("tab-{}", t.file));
+        let tabs: Vec<_> = self
+            .tabs
+            .iter()
+            .map(|t| (t.file.clone(), t.name()))
+            .collect();
+        for (i, (file, name)) in tabs.into_iter().enumerate() {
+            let group = SharedString::from(format!("tab-{file}"));
+            // Renaming happens in the tab in front, or on the dashboard's card.
+            let label = if active == Some(i) {
+                let renaming = self.renaming_file.as_ref() == Some(&file);
+                let name = self.file_name(&file, name, window, cx);
+                div().when(renaming, |d| d.w(px(160.))).child(name)
+            } else {
+                div().truncate().child(name)
+            };
+            let (ws, menu_file) = (cx.entity(), file.clone());
             bar = bar.child(
                 file_tab(
-                    SharedString::from(format!("tab-{}", t.file)),
+                    group.clone(),
                     "icons/mk-file-tab.svg",
-                    t.name().into(),
+                    label,
                     active == Some(i),
                     cx,
                 )
@@ -790,7 +849,7 @@ impl Workspace {
                 // A 28 px close slot in every tab with the × on hover or when active.
                 .child(
                     div()
-                        .id(SharedString::from(format!("close-{}", t.file)))
+                        .id(SharedString::from(format!("close-{file}")))
                         .size(px(28.))
                         .flex()
                         .items_center()
@@ -810,7 +869,10 @@ impl Workspace {
                             ws.close(i);
                             cx.notify();
                         })),
-                ),
+                )
+                .context_menu(move |menu, window, _| {
+                    dashboard::tab_menu(menu, &ws, &menu_file, window)
+                }),
             );
         }
         bar.child(
@@ -841,7 +903,7 @@ impl Workspace {
 fn file_tab(
     id: impl Into<gpui_kit::ElementId>,
     icon: &'static str,
-    label: SharedString,
+    label: impl IntoElement,
     active: bool,
     cx: &App,
 ) -> gpui_kit::Stateful<gpui_kit::Div> {
@@ -1011,8 +1073,11 @@ impl Render for Workspace {
             }
         }
         self.watch_saves(window, cx);
-        if self.active.is_some() {
-            self.finish_rename(cx);
+        // Another file came to the front, so the name being typed goes away.
+        if let Some(tab) = self.tab()
+            && self.renaming_file.as_ref().is_some_and(|f| *f != tab.file)
+        {
+            self.finish_rename(window, cx);
         }
         let body = if self.active.is_none() {
             self.dashboard(window, cx).into_any_element()
@@ -1046,11 +1111,7 @@ impl Render for Workspace {
         let writing = matches!(self.comment, Some(comments::Popover::New { .. }));
         let closed = std::mem::replace(&mut self.was_writing, writing) && !writing;
         if closed || window.focused(cx).is_none() || self.root_focus.is_focused(window) {
-            let to = match self.active {
-                Some(_) => &self.canvas_focus,
-                None => &self.root_focus,
-            };
-            window.focus(to, cx);
+            window.focus(self.home_focus(), cx);
         }
         v_flex()
             .size_full()
@@ -1094,11 +1155,16 @@ impl Render for Workspace {
                 ws.new_file();
                 cx.notify();
             }))
+            .on_action(cx.listener(|ws, _: &Save, window, cx| {
+                if let Some(file) = ws.tab().map(|t| t.file.clone()) {
+                    ws.save_file(&file, window, cx);
+                }
+            }))
             .child(
                 TitleBar::new()
                     .h(px(40.))
                     .pl(px(10.))
-                    .child(self.title_bar(cx)),
+                    .child(self.title_bar(window, cx)),
             )
             .child(div().flex_1().min_h_0().child(body))
     }
