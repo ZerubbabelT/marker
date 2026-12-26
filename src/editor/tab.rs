@@ -881,10 +881,18 @@ impl Tab {
     pub fn duplicate(&mut self, srv: &server::App) {
         let src = self.doc.clone();
         let ids = self.top_selected();
-        let rects = ids.iter().filter_map(|id| self.layout.rect(id));
-        let beside = rects
-            .reduce(|a, b| a.union(b))
-            .map_or(0.0, |all| all.width() + 80.0);
+        let rects: Vec<Rect> = ids.iter().filter_map(|id| self.layout.rect(id)).collect();
+        let all = rects.iter().copied().reduce(|a, b| a.union(b));
+        let mut beside = all.map_or(0.0, |all| all.width() + 80.0);
+        // Copies of artboards go beside them, past any that are in the way.
+        let boards = doc::children(&src, &self.page);
+        let boards: Vec<Rect> = boards.iter().filter_map(|b| self.layout.rect(b)).collect();
+        while let Some(hit) = boards.iter().find(|b| {
+            let at = |r: &Rect| r.translate(Vec2::new(beside, 0.0)).shrink(0.5);
+            rects.iter().any(|r| at(r).intersects(**b))
+        }) {
+            beside = hit.right() + 80.0 - all.map_or(0.0, |a| a.left());
+        }
         let (mut edits, mut copies) = (vec![], vec![]);
         for id in &ids {
             let Some(parent) = canvas::parent_of(&src, id) else {

@@ -613,8 +613,6 @@ fn tree(d: &Value, id: &str, depth: usize, out: &mut String) {
 const GAP: f32 = 80.0;
 /// Between rows, with room for the names above them.
 const ROW_GAP: f32 = 200.0;
-/// A row ends here: four desktop screens.
-const ROW: f32 = 4.0 * 1440.0 + 3.0 * GAP;
 
 /// Gives the artboards `edits` creates a place: the one asked for if it's free, else the next in the last row,
 /// else a new row. So a page fills like a grid, and nothing lands on something else.
@@ -668,7 +666,11 @@ fn next_spot(taken: &[Rect], size: Vec2) -> Pos2 {
         .iter()
         .filter(|r| r.top() < last.top() + size.y && last.top() < r.bottom());
     let left = row.map(|r| r.right()).fold(f32::MIN, f32::max) + GAP;
-    if left + size.x - start <= ROW {
+    // Four of the widest make a row, or as many as fit in what's already there.
+    let widest = taken.iter().map(|r| r.width()).fold(size.x, f32::max);
+    let end = taken.iter().map(|r| r.right()).fold(f32::MIN, f32::max);
+    let end = end.max(start + 4.0 * widest + 3.0 * GAP);
+    if left + size.x <= end {
         Pos2::new(left.round(), last.top().round())
     } else {
         Pos2::new(start.round(), (bottom + ROW_GAP).round())
