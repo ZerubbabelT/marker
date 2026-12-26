@@ -13,10 +13,9 @@ use gpui_kit::{
     },
     div,
 };
-use serde_json::Value;
 use std::path::Path;
 
-const RELEASE: &str = "https://api.github.com/repos/ZerubbabelT/marker/releases/latest";
+const RELEASES: &str = "https://github.com/ZerubbabelT/marker/releases";
 
 #[derive(Clone)]
 pub struct Release {
@@ -27,26 +26,38 @@ pub struct Release {
     size: u64,
 }
 
+/// The latest release, if it's newer than this version. Asks GitHub's website, not its API: that one answers only
+/// 60 times an hour per network, whoever asks.
 pub fn available() -> Option<Release> {
-    // GitHub sends its public API and release files to anyone, no login needed.
-    let out = std::process::Command::new("curl")
-        .args(["--fail", "--silent", "--max-time", "5"])
-        .args(["--header", "Accept: application/vnd.github+json", RELEASE])
+    // releases/latest redirects to releases/tag/v1.2.3.
+    let url = head(&format!("{RELEASES}/latest"), &[], "%{redirect_url}")?;
+    let version = url.rsplit('/').next()?.to_string();
+    if !is_newer(env!("CARGO_PKG_VERSION"), &version) {
+        return None;
+    }
+    let size = asset().and_then(|a| {
+        let file = format!("{RELEASES}/download/{version}/{a}");
+        let size = head(&file, &["--location"], "%header{content-length}")?;
+        size.parse().ok()
+    });
+    Some(Release {
+        size: size.unwrap_or(0),
+        version,
+        url,
+    })
+}
+
+/// What curl's `--write-out` says about `url`, without downloading it.
+fn head(url: &str, args: &[&str], out: &str) -> Option<String> {
+    let run = std::process::Command::new("curl")
+        .args(["--fail", "--silent", "--head", "--max-time", "5"])
+        .args(["--output", "/dev/null", "--write-out", out])
+        .args(args)
+        .arg(url)
         .output()
         .ok()
-        .filter(|out| out.status.success())?;
-    let release: Value = serde_json::from_slice(&out.stdout).ok()?;
-    Some(Release {
-        version: release["tag_name"].as_str()?.to_string(),
-        url: release["html_url"].as_str()?.to_string(),
-        size: release["assets"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .find(|a| a["name"].as_str() == asset())
-            .and_then(|a| a["size"].as_u64())
-            .unwrap_or(0),
-    })
+        .filter(|run| run.status.success())?;
+    String::from_utf8(run.stdout).ok()
 }
 
 /// The release asset this install can replace itself with. None for a package, which only the package manager
@@ -99,9 +110,7 @@ fn fetch(tag: &str, name: &str, out: &std::path::Path) -> bool {
             "15",
         ])
         .args(["--speed-limit", "1000", "--speed-time", "30"])
-        .arg(format!(
-            "https://github.com/ZerubbabelT/marker/releases/download/{tag}/{name}"
-        ))
+        .arg(format!("{RELEASES}/download/{tag}/{name}"))
         .arg("--output")
         .arg(out)
         .status()
@@ -151,7 +160,7 @@ pub fn restart(exe: &std::path::Path) -> String {
         .to_string()
 }
 
-pub(crate) fn is_newer(current: &str, latest: &str) -> bool {
+fn is_newer(current: &str, latest: &str) -> bool {
     semver::Version::parse(current)
         .ok()
         .zip(semver::Version::parse(latest.trim_start_matches('v')).ok())

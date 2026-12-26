@@ -445,12 +445,7 @@ fn rrect(r: Rect, c: CornerRadius) -> String {
 /// Text as positioned glyphs: the exact x of every character, at its row's baseline.
 pub fn svg_text(pos: Pos2, g: &Galley, color: Color32, extra: &str) -> String {
     let mut out = String::new();
-    for row in g.rows.iter().filter(|r| !r.glyphs.is_empty()) {
-        let xs: Vec<String> = row
-            .glyphs
-            .iter()
-            .map(|gl| n(pos.x + row.x + gl.x))
-            .collect();
+    let mut line = |row: &text::Row, xs: &[String], s: &str| {
         out += &format!(
             r#"<text x="{}" y="{}" font-family="{}, sans-serif" font-size="{}" font-weight="{}" {} xml:space="preserve"{extra}>{}</text>"#,
             xs.join(" "),
@@ -459,8 +454,24 @@ pub fn svg_text(pos: Pos2, g: &Galley, color: Color32, extra: &str) -> String {
             n(g.font.size),
             g.font.family.weight(),
             paint_attr("fill", color),
-            esc(&row.text())
+            esc(s)
         );
+    };
+    for row in &g.rows {
+        // Characters drawn as one (an emoji's parts) need a <text> of their own: an x for each would split them.
+        let (mut xs, mut run) = (vec![], String::new());
+        for (s, x) in row.clusters() {
+            let x = n(pos.x + row.x + x);
+            if s.chars().nth(1).is_some() {
+                line(row, &[x], &s);
+            } else {
+                xs.push(x);
+                run += &s;
+            }
+        }
+        if !xs.is_empty() {
+            line(row, &xs, &run);
+        }
     }
     out
 }
@@ -673,9 +684,8 @@ pub fn shape_svg(
 pub fn rasterize(shapes: &[(Rect, Shape)], size: [u32; 2]) -> Option<image::RgbaImage> {
     let svg = to_svg(shapes, vec2(size[0] as f32, size[1] as f32));
     let mut opt = resvg::usvg::Options::default();
-    for f in text::FONTS {
-        opt.fontdb_mut().load_font_data(f.to_vec());
-    }
+    // Text beyond ASCII may need a font we don't ship.
+    opt.fontdb = text::font_db(!svg.is_ascii()).clone();
     let tree = resvg::usvg::Tree::from_str(&svg, &opt).ok()?;
     let mut pix = resvg::tiny_skia::Pixmap::new(size[0], size[1])?;
     resvg::render(

@@ -227,8 +227,8 @@ pub fn svg(doc: &Value, id: &str) -> Option<String> {
                 add_shadows(true, &mut g, &mut defs, &mut k);
                 turn(&mut g);
                 if let Some(text) = node["textValue"].as_str() {
-                    let gal =
-                        canvas::galley(s, text, it.rect.width() + 0.5, 1.0, &tokens, it.opacity);
+                    let r = canvas::content_box(s, r);
+                    let gal = canvas::galley(s, text, r.width() + 0.5, 1.0, &tokens, it.opacity);
                     let x0 = match gal.align {
                         Align::Center => r.center().x,
                         Align::Max => r.right(),

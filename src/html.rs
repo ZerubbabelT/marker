@@ -33,6 +33,7 @@ const INHERITED: &[&str] = &[
     "lineHeight",
     "letterSpacing",
     "textAlign",
+    "textTransform",
 ];
 
 fn decode(s: &str) -> String {
@@ -214,13 +215,96 @@ fn attr<'a>(attrs: &'a [(String, String)], name: &str) -> Option<&'a str> {
         .map(|(_, v)| v.as_str())
 }
 
+/// Whether anything in here has styles of its own.
+fn styled(kids: &[Html], styles_of: StylesOf) -> bool {
+    kids.iter().any(|k| {
+        matches!(k, Html::El { attrs, kids, .. } if !styles_of(attrs).is_empty() || styled(kids, styles_of))
+    })
+}
+
+fn is_blank(h: &Html) -> bool {
+    matches!(h, Html::Text(t) if t.trim().is_empty())
+}
+
+fn is_flex(s: &Map<String, Value>) -> bool {
+    matches!(
+        s.get("display").and_then(|v| v.as_str()),
+        Some("flex" | "grid")
+    )
+}
+
+/// How a browser lays out what our boxes have no word for: `inline-flex`, a button's centred label, and
+/// styled inline elements side by side (a big "$9", then a small "/month"), which become a row of texts.
+fn flex_like_a_browser(
+    tag: &str,
+    kids: &[Html],
+    s: &mut Map<String, Value>,
+    align: Option<&Value>,
+    styles_of: StylesOf,
+) {
+    if s.get("display") == Some(&json!("inline-flex")) {
+        s.insert("display".into(), json!("flex"));
+    }
+    if tag == "button" && !is_flex(s) && s.get("display") != Some(&json!("none")) {
+        for (k, v) in [
+            ("display", "flex"),
+            ("alignItems", "center"),
+            ("justifyContent", "center"),
+        ] {
+            s.insert(k.into(), json!(v));
+        }
+        s.entry("textAlign").or_insert(json!("center"));
+    }
+    // ponytail: words styled inside a sentence stay one layer in one style, as splitting would break its lines;
+    // needs text layers with several styles.
+    let only_elements = kids
+        .iter()
+        .all(|k| is_blank(k) || matches!(k, Html::El { .. }));
+    if is_flex(s) || inline_text(kids).is_none() || !only_elements || !styled(kids, styles_of) {
+        return;
+    }
+    let blocks = kids.iter().any(|k| {
+        matches!(k, Html::El { attrs, .. } if styles_of(attrs).get("display").is_some_and(|d| d == "block" || d == "flex"))
+    });
+    s.insert("display".into(), json!("flex"));
+    let align = s.get("textAlign").or(align).and_then(|v| v.as_str());
+    let side = match align {
+        Some("center") => "center",
+        Some("right" | "end") => "flex-end",
+        _ => "flex-start",
+    };
+    let br = |k: &Html| matches!(k, Html::El { tag, .. } if tag == "br");
+    let mut set = |k: &str, v: Value| {
+        s.entry(k).or_insert(v);
+    };
+    if blocks || kids.iter().any(br) {
+        set("flexDirection", json!("column"));
+        if !blocks {
+            set("alignItems", json!(side));
+        }
+    } else {
+        set("flexWrap", json!("wrap"));
+        set("alignItems", json!("baseline"));
+        set("justifyContent", json!(side));
+        // The space between two words.
+        let mut inner = kids
+            .iter()
+            .skip_while(|k| is_blank(k))
+            .skip_while(|k| !is_blank(k));
+        if inner.any(|k| !is_blank(k)) {
+            set("columnGap", json!(4));
+        }
+    }
+}
+
 /// Text of an element whose content is only text and inline elements, with whitespace collapsed like HTML.
 fn inline_text(kids: &[Html]) -> Option<String> {
+    const BR: char = '\u{b}'; // so it isn't collapsed with the source's own line breaks
     fn raw(kids: &[Html], s: &mut String) -> Option<()> {
         for k in kids {
             match k {
                 Html::Text(t) => s.push_str(t),
-                Html::El { tag, .. } if tag == "br" => s.push(' '),
+                Html::El { tag, .. } if tag == "br" => s.push(BR),
                 Html::El { tag, kids, .. } if INLINE.contains(&tag.as_str()) => raw(kids, s)?,
                 Html::El { .. } => return None,
             }
@@ -229,7 +313,9 @@ fn inline_text(kids: &[Html]) -> Option<String> {
     }
     let mut s = String::new();
     raw(kids, &mut s)?;
-    Some(s.split_whitespace().collect::<Vec<_>>().join(" "))
+    let line = |l: &str| l.split_whitespace().collect::<Vec<_>>().join(" ");
+    let lines: Vec<String> = s.split(BR).map(line).collect();
+    Some(lines.join("\n").trim().to_string())
 }
 
 /// Edits that add `html` under `parent`, appended after its last child. `styles_of` turns an element's attributes into
@@ -269,11 +355,12 @@ fn build(
     styles_of: StylesOf,
     edits: &mut Vec<Value>,
 ) -> Option<String> {
-    let (tag, attrs, kids, text) = match h {
+    let (tag, attrs, kids, mut text) = match h {
         Html::Text(t) => {
             let t = t.split_whitespace().collect::<Vec<_>>().join(" ");
             ("", &[][..], &[][..], Some(t).filter(|t| !t.is_empty())?)
         }
+        Html::El { tag, .. } if tag == "br" => return None,
         Html::El { tag, attrs, kids } => (
             tag.as_str(),
             &attrs[..],
@@ -282,11 +369,12 @@ fn build(
         ),
     };
     let mut styles = styles_of(attrs);
+    flex_like_a_browser(tag, kids, &mut styles, inherit.get("textAlign"), styles_of);
     let mut node = json!({ "id": "", "component": "Frame" });
     let id = new_id();
     node["id"] = json!(id);
-    let is_text = !matches!(h, Html::El { .. })
-        || (tag != "img" && !text.is_empty() && inline_text(kids).is_some());
+    let is_text =
+        !matches!(h, Html::El { .. }) || (tag != "img" && !text.is_empty() && !is_flex(&styles));
     if tag == "img" {
         let src = attr(attrs, "src").unwrap_or("");
         styles.insert("backgroundImage".into(), json!(format!("url({src})")));
@@ -311,6 +399,15 @@ fn build(
         for (k, v) in inherit {
             styles.entry(k.clone()).or_insert(v.clone());
         }
+        match styles
+            .remove("textTransform")
+            .as_ref()
+            .and_then(|v| v.as_str())
+        {
+            Some("uppercase") => text = text.to_uppercase(),
+            Some("lowercase") => text = text.to_lowercase(),
+            _ => {}
+        }
         node["component"] = json!("Text");
         node["textValue"] = json!(text);
     } else {
@@ -333,6 +430,10 @@ fn build(
     edits.push(json!({ "type": "add", "path": format!("/nodes/{id}"), "value": node }));
     edits.push(json!({ "type": "add", "path": format!("/nodeRelationships/{id}"), "value": format!("{parent}{}{key}", doc::SEP) }));
     if !is_text {
+        // A button's words are one label, however they're marked up.
+        let label = [Html::Text(text.clone())];
+        let one = tag == "button" && !text.is_empty() && !styled(kids, styles_of);
+        let kids = if one { &label[..] } else { kids };
         let mut last: Option<String> = None;
         for k in kids {
             let key = doc::key_between(last.as_deref(), None);
@@ -424,6 +525,38 @@ mod tests {
             (json!("Title here"), json!(32.0), json!("#333"))
         );
         assert_eq!(d["nodes"][&kids[1]]["styles"]["fontSize"], 14.0);
+        // Texts with their own styles stay apart; a button centres its label; <br> breaks the line.
+        let mut build = |html: &str| {
+            let mut d = doc::new_file("g");
+            let id = &mut || {
+                n += 1;
+                format!("n{n}")
+            };
+            let (edits, roots) = to_edits(&d, &parse(html), "page-1", id, &inline_styles);
+            for e in &edits {
+                assert!(doc::apply_edit(&mut d, e));
+            }
+            let kids = doc::children(&d, &roots[0]);
+            let kids: Vec<Value> = kids.iter().map(|k| d["nodes"][k].clone()).collect();
+            (d["nodes"][&roots[0]].clone(), kids)
+        };
+        let (row, texts) = build(
+            r#"<div style="color:#111"><span style="font-size:40px;color:#fff">$9</span> <span>/month</span></div>"#,
+        );
+        assert_eq!(row["styles"]["display"], "flex");
+        assert_eq!(texts.len(), 2);
+        assert_eq!(
+            texts[0]["styles"],
+            json!({ "fontSize": 40.0, "color": "#fff" })
+        );
+        assert_eq!(texts[1]["styles"]["color"], "#111");
+        let (button, label) = build("<button style='text-transform:uppercase'>Buy</button>");
+        assert_eq!(button["styles"]["justifyContent"], "center");
+        assert_eq!(label[0]["textValue"], "BUY");
+        assert_eq!(
+            build("<p>One<br> two\nthree</p>").0["textValue"],
+            "One\ntwo three"
+        );
         let img = &d["nodes"][&kids[2]]["styles"];
         assert_eq!(
             (

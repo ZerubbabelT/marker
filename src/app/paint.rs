@@ -311,9 +311,8 @@ fn upright_text(pos: Pos2, g: &Galley, window: &mut Window, cx: &mut App) {
         };
         let baseline = pos.y + row.baseline;
         let pieces: Vec<(String, f32)> = if spaced {
-            row.glyphs
-                .iter()
-                .map(|gl| (gl.chr.to_string(), pos.x + row.x + gl.x))
+            row.clusters()
+                .map(|(s, x)| (s, pos.x + row.x + x))
                 .collect()
         } else {
             vec![(row.text(), pos.x + row.x + first.x)]

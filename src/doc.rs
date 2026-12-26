@@ -662,7 +662,7 @@ pub fn to_html(doc: &Value, id: &str) -> String {
     let empty = Map::new();
     let style = css(n["styles"].as_object().unwrap_or(&empty));
     let inner: String = match (n["textValue"].as_str(), path_svg(n, false)) {
-        (Some(t), _) => escape(t),
+        (Some(t), _) => escape(t).replace('\n', "<br>"),
         (_, Some(svg)) => svg,
         _ => children(doc, id).iter().map(|c| to_html(doc, c)).collect(),
     };
@@ -711,10 +711,7 @@ pub fn to_jsx(doc: &Value, id: &str, depth: usize) -> String {
         "div"
     };
     let inner: Vec<String> = match n["textValue"].as_str() {
-        Some(t) if t.chars().any(|c| "{}<>".contains(c)) => {
-            vec![format!("{pad}  {{{}}}", json!(t))]
-        }
-        Some(t) => vec![format!("{pad}  {t}")],
+        Some(t) => vec![format!("{pad}  {}", jsx_text(t))],
         None if let Some(svg) = path_svg(n, true) => vec![format!("{pad}  {svg}")],
         None => children(doc, id)
             .iter()
@@ -726,6 +723,15 @@ pub fn to_jsx(doc: &Value, id: &str, depth: usize) -> String {
     } else {
         format!("{pad}<{tag}{attrs}>\n{}\n{pad}</{tag}>", inner.join("\n"))
     }
+}
+
+pub fn jsx_text(t: &str) -> String {
+    let line = |l: &str| match l.chars().any(|c| "{}<>".contains(c)) {
+        true => format!("{{{}}}", json!(l)),
+        false => l.to_string(),
+    };
+    let lines: Vec<String> = t.split('\n').map(line).collect();
+    lines.join("<br />")
 }
 
 fn escape(s: &str) -> String {

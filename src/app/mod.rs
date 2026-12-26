@@ -326,10 +326,9 @@ impl Workspace {
         cx.on_release(|ws, _| ws.finish_typing()).detach();
         if !cfg!(test) {
             let entity = cx.weak_entity();
-            let check = cx.background_executor().spawn(async {
-                update::available()
-                    .filter(|r| update::is_newer(env!("CARGO_PKG_VERSION"), &r.version))
-            });
+            let check = cx
+                .background_executor()
+                .spawn(async { update::available() });
             window
                 .spawn(cx, async move |cx| {
                     if let Some(release) = check.await {

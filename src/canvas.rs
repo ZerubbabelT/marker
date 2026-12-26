@@ -618,6 +618,12 @@ fn dim(v: Option<&Value>) -> Dimension {
     }
 }
 
+/// Where a text layer's text goes: its box less the padding.
+pub fn content_box(s: &Map<String, Value>, r: Rect) -> Rect {
+    let [t, right, b, l] = padding(s);
+    Rect::from_min_max(r.min + Vec2::new(l, t), r.max - Vec2::new(right, b))
+}
+
 /// CSS `padding` shorthand (1–4 values) plus per-side overrides. Order: top, right, bottom, left.
 pub fn padding(s: &Map<String, Value>) -> [f32; 4] {
     let mut p = [0.0; 4];
@@ -1392,16 +1398,19 @@ fn layout_root(doc: &Value, kids: &HashMap<String, Vec<String>>, root: &str, out
                 let text = doc["nodes"][id.as_str()]["textValue"]
                     .as_str()
                     .unwrap_or("");
-                taffy::compute_leaf_layout(
+                let baseline = std::cell::Cell::new(0.0);
+                let top = padding(&s)[0];
+                let mut out = taffy::compute_leaf_layout(
                     known,
                     style,
                     |_, _| 0.0,
                     |known, avail| {
-                        let wrap = known.width.unwrap_or(match avail.width {
+                        // The room inside the padding; `known` includes it.
+                        let wrap = match avail.width {
                             AvailableSpace::Definite(w) => w,
                             AvailableSpace::MinContent => 0.0,
                             AvailableSpace::MaxContent => f32::INFINITY,
-                        });
+                        };
                         let g = galley(
                             &s,
                             if text.is_empty() { " " } else { text },
@@ -1410,12 +1419,15 @@ fn layout_root(doc: &Value, kids: &HashMap<String, Vec<String>>, root: &str, out
                             &tokens,
                             1.0,
                         );
+                        baseline.set(g.rows.first().map_or(0.0, |r| r.baseline));
                         Size {
                             width: known.width.unwrap_or(g.size().x.ceil()),
                             height: known.height.unwrap_or(g.size().y.ceil()),
                         }
                     },
-                )
+                );
+                out.baselines.first = Some(top + baseline.get());
+                out
             },
         );
         let s = styles(doc, root);
@@ -1822,7 +1834,9 @@ fn paint_item(
         if let Some(text) = doc["nodes"][it.id.as_str()]["textValue"].as_str()
             && hide_text != Some(it.id.as_str())
         {
-            let g = galley(s, text, it.rect.width() + 0.5, cam.zoom, tokens, it.opacity);
+            let inner = content_box(s, it.rect);
+            let g = galley(s, text, inner.width() + 0.5, cam.zoom, tokens, it.opacity);
+            let rect = cam.to_screen(inner);
             let x = match g.align {
                 Align::Center => rect.center().x,
                 Align::Max => rect.right(),
