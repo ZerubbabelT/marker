@@ -153,6 +153,19 @@ impl App {
         })
     }
 
+    /// Makes sure the file is on disk. Every edit saves itself, so only a new or failed one is written.
+    pub fn save(&self, file_id: &str) -> Result<(), String> {
+        self.with_room(file_id, |r| {
+            if let Some(why) = &r.problem {
+                return Err(why.clone());
+            }
+            if r.unsaved.is_some() || !path(file_id).exists() {
+                r.unsaved = files::save(file_id, &r.doc).err();
+            }
+            r.unsaved.clone().map_or(Ok(()), Err)
+        })
+    }
+
     pub fn retry_saves(&self) {
         for (id, r) in self.rooms.lock().unwrap().iter_mut() {
             if r.unsaved.is_some() {

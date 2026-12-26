@@ -49,6 +49,8 @@ pub struct CanvasState {
     pub pointer: Option<Pos2>,
     pub modifiers: Modifiers,
     pub space: bool,
+    /// This press took the focus from a field with a typed value, and that's being applied.
+    pub committing: bool,
     /// Caret position (in chars) while editing text in place.
     pub caret: usize,
     /// Click count of the press in progress (2 = double-click).
@@ -63,6 +65,7 @@ impl Default for CanvasState {
         CanvasState {
             bounds: Rc::new(Cell::new(Rect::ZERO)),
             press: None,
+            committing: false,
             pointer: None,
             modifiers: Modifiers::default(),
             space: false,
@@ -303,6 +306,7 @@ impl Workspace {
 
     pub fn canvas_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.canvas_focus, cx);
+        self.canvas.committing = self.commit_typed(cx);
         let p = paint::pos(e.position);
         self.canvas.pointer = Some(p);
         self.canvas.press = Some(Press {
@@ -699,7 +703,24 @@ impl Workspace {
         };
     }
 
-    pub fn canvas_up(&mut self, e: &MouseUpEvent, click_count: usize, cx: &mut Context<Self>) {
+    pub fn canvas_up(
+        &mut self,
+        e: &MouseUpEvent,
+        click_count: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // The next draw gives a typed value to the selected layer, so keep the selection until after it.
+        if std::mem::take(&mut self.canvas.committing) {
+            // Without the press, moving on now doesn't start a drag.
+            let (e, press) = (e.clone(), self.canvas.press.take());
+            return cx.on_next_frame(window, move |_, window, cx| {
+                cx.on_next_frame(window, move |ws, window, cx| {
+                    ws.canvas.press = press;
+                    ws.canvas_up(&e, click_count, window, cx)
+                });
+            });
+        }
         let Some(press) = self.canvas.press.take() else {
             return;
         };
@@ -1031,11 +1052,11 @@ fn canvas_events(entity: &Entity<Workspace>, hitbox: &Hitbox, window: &mut Windo
         }
     });
     let e = entity.clone();
-    window.on_mouse_event(move |ev: &MouseUpEvent, phase, _, cx: &mut App| {
+    window.on_mouse_event(move |ev: &MouseUpEvent, phase, window, cx: &mut App| {
         if phase == DispatchPhase::Bubble {
             e.update(cx, |ws, cx| {
                 let n = ws.canvas.press_count;
-                ws.canvas_up(ev, n, cx)
+                ws.canvas_up(ev, n, window, cx)
             });
         }
     });

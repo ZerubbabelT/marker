@@ -10,6 +10,7 @@ The canvas is where layers are selected, drawn, typed into, moved, copied and gr
 - `edit-group` groups and ungroups without moving anything, hidden layers included.
 - `edit-comment` leaves a comment and gets the shortcuts back afterwards.
 - `edit-undo` steps back and forward.
+- `edit-file` saves (Ctrl+S), renames and closes a file from its tab's right-click menu.
 
 ## How to get to it (user POV)
 
@@ -31,6 +32,8 @@ Preconditions:
 - **Undo.** `$v key ctrl+z ctrl+z`. `$v saved` has the first values back.
 - **Type.** `$v key Escape t`, `$v click 700 860`, `$v type "Kept"`, then `$v click` the tab's × without pressing anything else. `$v saved | jq '.nodes[] | select(.textValue=="Kept")'` finds it.
 - **Comment.** `$v key c`, click an artboard, `$v key Escape`, then `$v key v`. The rail shows the Select tool, so shortcuts work again.
+- **Leave a field.** Select `swatch` by its label, type a width in the panel, click an empty part of the canvas. `$v saved` has the new width, and one `$v key ctrl+z` takes it back.
+- **File.** Right-click the tab (`xdotool click 3` on the display `$v doctor` names), pick Rename, type, then Enter, Escape or a click elsewhere. `$v saved | jq .name`. `$v key ctrl+s` shows `Saved`.
 - **Proof.** `$v shot` before and after each step, plus the `$v saved` values.
 
 ## Gotchas

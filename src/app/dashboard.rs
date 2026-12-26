@@ -1,5 +1,5 @@
 //! The dashboard: every file as a card or a row, what you can do with one, and the trash.
-use super::{Workspace, left::icon, paint};
+use super::{Save, Workspace, left::icon, paint};
 use crate::{files, server};
 use gpui_kit::component::{
     ActiveTheme, Sizable, WindowExt,
@@ -11,8 +11,8 @@ use gpui_kit::component::{
     v_flex,
 };
 use gpui_kit::{
-    AnyElement, Context, Entity, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    ScrollEvent, SharedString, StatefulInteractiveElement, Styled, Window,
+    AnyElement, Context, Entity, Focusable, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, ScrollEvent, SharedString, StatefulInteractiveElement, Styled, Window,
     assets::IconName as Lucide, div, point, prelude::FluentBuilder, px,
 };
 use serde_json::json;
@@ -92,8 +92,8 @@ impl Workspace {
         window.push_notification(note, cx);
     }
 
-    /// The name on a card: plain text, or a field while it's being renamed.
-    fn file_name(
+    /// The name on a card or a tab: plain text, or a field while it's being renamed.
+    pub(super) fn file_name(
         &mut self,
         file: &str,
         name: String,
@@ -106,7 +106,7 @@ impl Workspace {
         let key = format!("file-name:{file}");
         // Enter, or focus moved to another field.
         if self.committed.remove(&key).is_some() {
-            self.finish_rename(cx);
+            self.finish_rename(window, cx);
             let doc = self.server.doc(file);
             let name = doc["name"].as_str().unwrap_or(&name).to_string();
             return div().truncate().child(name).into_any_element();
@@ -114,8 +114,9 @@ impl Workspace {
         let (state, _) = self.field(&key, &name, window, cx);
         div()
             // Escape keeps the old name.
-            .capture_key_down(cx.listener(|ws, e: &gpui_kit::KeyDownEvent, _, cx| {
+            .capture_key_down(cx.listener(|ws, e: &gpui_kit::KeyDownEvent, window, cx| {
                 if e.keystroke.key == "escape" {
+                    ws.leave_fields(window, cx);
                     ws.renaming_file = None;
                     cx.stop_propagation();
                     cx.notify();
@@ -123,16 +124,19 @@ impl Workspace {
             }))
             // A click anywhere else on the dashboard saves; one in the field doesn't.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            // The field has its own right-click menu.
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
             .child(Input::new(&state).xsmall())
             .into_any_element()
     }
 
     /// Saves the name being typed. Also called when a file opens over the dashboard: the field goes away
     /// without reporting that it lost focus.
-    pub(super) fn finish_rename(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn finish_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(file) = self.renaming_file.take() else {
             return;
         };
+        self.leave_fields(window, cx);
         let Some(state) = self.fields.get(&format!("file-name:{file}")) else {
             return;
         };
@@ -159,6 +163,26 @@ impl Workspace {
             s.set_value(name, window, cx);
             s.focus(window, cx);
         });
+        cx.notify();
+    }
+
+    /// Takes the keys back from the text field being typed in, so shortcuts work again.
+    fn leave_fields(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut fields = self.fields.values();
+        if fields.any(|f| f.read(cx).focus_handle(cx).is_focused(window)) {
+            window.focus(self.home_focus(), cx);
+        }
+    }
+
+    /// Ctrl+S. Finishes what's being typed, too.
+    pub(super) fn save_file(&mut self, file: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.finish_typing();
+        self.leave_fields(window, cx);
+        let note = match self.server.save(file) {
+            Ok(()) => Notification::success("Saved"),
+            Err(why) => Notification::error(why).title("Couldn't save"),
+        };
+        window.push_notification(note.id::<SaveToast>(), cx);
         cx.notify();
     }
 
@@ -373,8 +397,8 @@ impl Workspace {
             .on_scroll(cx.listener(|ws, e, window, cx| ws.dashboard_wheel(e, window, cx)))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|ws, _, _, cx| {
-                    ws.finish_rename(cx);
+                cx.listener(|ws, _, window, cx| {
+                    ws.finish_rename(window, cx);
                     cx.notify();
                 }),
             )
@@ -462,6 +486,40 @@ fn file_menu(
     };
     menu.separator()
         .item(item("Delete".into(), Workspace::delete_file))
+}
+
+/// An open file's right-click menu, on its tab.
+pub(super) fn tab_menu(
+    menu: PopupMenu,
+    ws: &Entity<Workspace>,
+    file: &str,
+    window: &mut Window,
+) -> PopupMenu {
+    let item = |label: &'static str,
+                f: fn(&mut Workspace, usize, &mut Window, &mut Context<Workspace>)| {
+        let file = file.to_string();
+        PopupMenuItem::new(label).on_click(window.listener_for(ws, move |ws, _, window, cx| {
+            if let Some(i) = ws.tabs.iter().position(|t| t.file == file) {
+                f(ws, i, window, cx);
+                cx.notify();
+            }
+        }))
+    };
+    menu.min_w(180.)
+        .item(
+            item("Save", |ws, i, window, cx| {
+                let file = ws.tabs[i].file.clone();
+                ws.save_file(&file, window, cx);
+            })
+            .action(Box::new(Save)),
+        )
+        .item(item("Rename", |ws, i, window, cx| {
+            ws.active = Some(i);
+            let file = ws.tabs[i].file.clone();
+            ws.start_rename(&file, window, cx);
+        }))
+        .separator()
+        .item(item("Close", |ws, i, _, _| ws.close(i)))
 }
 
 /// The trash: pick a file to put it back.

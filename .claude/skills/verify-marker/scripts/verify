@@ -55,6 +55,8 @@ launch() { # launch [binary] [port]
     grep -q 'marker server on' "$run/log" && DISPLAY=$DISPLAY xdotool search --name '^marker$' >/dev/null 2>&1 && break
     sleep .1
   done
+  # No window manager here to do it, and an inactive window never hears that a field lost the focus.
+  xdotool search --name '^marker$' windowfocus || true
   load && settle # the first frame, with its fonts
   doctor
 }
