@@ -5,10 +5,13 @@ use std::collections::HashMap;
 
 pub const SEP: char = '\0';
 
+/// What a file is called until someone names it.
+pub const UNTITLED: &str = "Untitled";
+
 pub fn new_file(id: &str) -> Value {
     json!({
         "id": id,
-        "name": "Untitled",
+        "name": UNTITLED,
         "pages": [{ "id": "page-1", "label": "Page 1", "canvasColor": "#282828" }],
         "nodes": {},
         "nodeRelationships": {},

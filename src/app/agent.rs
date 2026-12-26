@@ -226,6 +226,7 @@ fn tool_words(name: &str) -> (String, String) {
         "duplicate nodes" => ("Duplicating layers", "Duplicated layers"),
         "move nodes" => ("Moving layers", "Moved layers"),
         "rename nodes" => ("Renaming layers", "Renamed layers"),
+        "rename file" => ("Naming the file", "Named the file"),
         other => return (other.to_string(), other.to_string()),
     };
     (a.into(), b.into())

@@ -92,7 +92,7 @@ fn respond(
                 so frames reflow when resized; use position:absolute only for overlapping decoration. \
                 New artboards get a free place in rows of about four, so don't set their left or top. If you do arrange \
                 them, use rows instead of one long line, and check get_basic_info so none overlap. \
-                Omit fileId to use the file open in the app."
+                Omit fileId to use the file open in the app. If the file is still called Untitled, name it with rename_file."
         })),
         "ping" => Ok(json!({})),
         "tools/list" => Ok(json!({ "tools": tools() })),
@@ -146,7 +146,7 @@ pub fn tools() -> Value {
     json!([
         tool(
             "get_basic_info",
-            "List pages and their artboards with sizes and places.",
+            "The file's name, and its pages and their artboards with sizes and places.",
             json!({}),
             &[]
         ),
@@ -225,6 +225,12 @@ pub fn tools() -> Value {
             &["updates"]
         ),
         tool(
+            "rename_file",
+            "Name the file after what's being designed, in a few words. Keep a name it already has unless asked to change it.",
+            json!({ "name": { "type": "string" } }),
+            &["name"]
+        ),
+        tool(
             "find_nodes",
             "Find nodes whose name or text contains `query` (case-insensitive), optionally of one component type.",
             json!({ "query": { "type": "string" }, "component": { "type": "string" } }),
@@ -278,7 +284,15 @@ pub fn call(app: &App, from: u64, name: &str, a: &Value) -> Result<Value, String
             json!([{ "type": "image", "data": render::base64(&png), "mimeType": "image/png" }]),
         );
     }
-    call_text(app, from, name, a).map(|t| json!([{ "type": "text", "text": t }]))
+    let mut content = vec![json!({ "type": "text", "text": call_text(app, from, name, a)? })];
+    // Agents skip naming the file unless they're told while they work.
+    if matches!(name, "create_artboard" | "create_node" | "write_html")
+        && open(app, a)?.1["name"] == doc::UNTITLED
+    {
+        let hint = "This file is still called Untitled. Name it after what you're designing with rename_file.";
+        content.push(json!({ "type": "text", "text": hint }));
+    }
+    Ok(json!(content))
 }
 
 /// The file a call is about, and its document.
@@ -357,7 +371,7 @@ fn call_text(app: &App, from: u64, name: &str, a: &Value) -> Result<String, Stri
                 }).collect();
                 json!({ "id": pid, "name": p["label"], "artboards": boards })
             }).collect();
-            return Ok(json!({ "fileId": file, "pages": pages }).to_string());
+            return Ok(json!({ "fileId": file, "name": d["name"], "pages": pages }).to_string());
         }
         "get_tree_summary" => {
             let root = a["nodeId"]
@@ -516,6 +530,14 @@ fn call_text(app: &App, from: u64, name: &str, a: &Value) -> Result<String, Stri
                 edits.push(json!({ "type": "add", "path": format!("/nodes/{id}/label"), "value": u["name"].as_str().ok_or("Each update needs a name")? }));
             }
             edits
+        }
+        "rename_file" => {
+            let name = a["name"].as_str().unwrap_or("").split_whitespace();
+            let name = name.collect::<Vec<_>>().join(" ");
+            if name.is_empty() {
+                return Err("name is required".into());
+            }
+            vec![json!({ "type": "add", "path": "/name", "value": name })]
         }
         "find_nodes" => {
             let q = a["query"].as_str().unwrap_or("").to_lowercase();
@@ -789,6 +811,9 @@ mod tests {
             json!({ "updates": [{ "nodeId": text, "name": "Greeting" }] }),
         );
         assert_eq!(app.doc("f")["nodes"][&text]["label"], "Greeting");
+
+        tool(&app, "rename_file", json!({ "name": " Shop\n home " }));
+        assert_eq!(app.doc("f")["name"], "Shop home");
 
         tool(
             &app,
