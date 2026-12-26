@@ -1,4 +1,7 @@
-use super::Workspace;
+use super::{
+    Workspace,
+    launcher::{PACKAGED, installed_exe},
+};
 use gpui_kit::{
     Anchor, App, IntoElement, ParentElement, Styled, WeakEntity, Window,
     component::{
@@ -11,6 +14,7 @@ use gpui_kit::{
     div,
 };
 use serde_json::Value;
+use std::path::Path;
 
 const RELEASE: &str = "https://api.github.com/repos/ZerubbabelT/marker/releases/latest";
 
@@ -39,30 +43,36 @@ pub fn available() -> Option<Release> {
             .as_array()
             .into_iter()
             .flatten()
-            .find(|a| a["name"].as_str() == ASSET)
+            .find(|a| a["name"].as_str() == asset())
             .and_then(|a| a["size"].as_u64())
             .unwrap_or(0),
     })
 }
 
-/// The release asset this build can replace itself with (only Linux x86_64 is published).
-const ASSET: Option<&str> = if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
-    Some("marker-linux-x86_64")
-} else {
-    None
-};
+/// The release asset this install can replace itself with. None for a package, which only the package manager
+/// may change, and for platforms without a release (only Linux x86_64 is published).
+fn asset() -> Option<&'static str> {
+    let (exe, installed) = (std::env::current_exe().ok()?, installed_exe().ok()?);
+    if !cfg!(all(target_os = "linux", target_arch = "x86_64")) || installed == Path::new(PACKAGED) {
+        None
+    } else if installed != exe {
+        Some("marker-linux-x86_64.AppImage")
+    } else {
+        Some("marker-linux-x86_64")
+    }
+}
 
 /// Where the new version is downloaded to: beside the running one, so it can be swapped in atomically.
 fn download_path() -> std::io::Result<std::path::PathBuf> {
-    Ok(std::env::current_exe()?.with_file_name(".marker-update"))
+    Ok(installed_exe()?.with_file_name(".marker-update"))
 }
 
 /// Downloads release `tag` next to the running binary, checks it against the release's published SHA-256,
 /// and swaps it in. Returns the path to restart. Blocks for the download; call it off the UI thread.
 pub fn install(tag: &str) -> Result<std::path::PathBuf, String> {
-    let asset = ASSET.ok_or("No automatic update for this platform")?;
+    let asset = asset().ok_or("No automatic update for this platform")?;
     // Read before the swap: afterwards /proc/self/exe points at the replaced file.
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let exe = installed_exe().map_err(|e| e.to_string())?;
     let tmp = download_path().map_err(|e| e.to_string())?;
     let sum = exe.with_file_name(".marker-update.sha256");
     let result = if fetch(tag, asset, &tmp) && fetch(tag, &format!("{asset}.sha256"), &sum) {
@@ -158,12 +168,19 @@ fn toast() -> Notification {
         .autohide(false)
 }
 
-/// A small corner card: the versions and an Update now button.
+/// A small corner card: the versions and an Update now button, or for a package, how to update it.
 pub fn show(release: Release, ws: WeakEntity<Workspace>, window: &mut Window, cx: &mut App) {
+    let itself = asset().is_some();
+    let how = match installed_exe() {
+        Ok(exe) if exe == Path::new(PACKAGED) => {
+            "\nInstalled as a package: update it with your package manager, or download the new one."
+        }
+        _ => "",
+    };
     let note = toast()
         .title("New update available")
         .message(format!(
-            "v{} → {}",
+            "v{} → {}{how}",
             env!("CARGO_PKG_VERSION"),
             release.version
         ))
@@ -174,7 +191,11 @@ pub fn show(release: Release, ws: WeakEntity<Workspace>, window: &mut Window, cx
                 .small()
                 .w_full()
                 .mt_2()
-                .label("Update now")
+                .label(if itself {
+                    "Update now"
+                } else {
+                    "Open release page"
+                })
                 .on_click(move |_, window, cx| update_now(&release, ws.clone(), window, cx))
                 .into_any_element()
         });
@@ -214,7 +235,7 @@ fn progress(version: &str, file: std::path::PathBuf, size: u64) -> Notification 
 /// Installs `release` in the background and restarts into it; the release page is the fallback.
 fn update_now(release: &Release, ws: WeakEntity<Workspace>, window: &mut Window, cx: &mut App) {
     let Release { version, url, size } = release.clone();
-    let (Some(_), Ok(file)) = (ASSET, download_path()) else {
+    let (Some(_), Ok(file)) = (asset(), download_path()) else {
         cx.open_url(&url);
         return;
     };
