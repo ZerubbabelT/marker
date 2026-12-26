@@ -422,10 +422,7 @@ fn jsx(d: &Value, id: &str, depth: usize, root: bool) -> String {
         "div"
     };
     let inner: Vec<String> = match n["textValue"].as_str() {
-        Some(t) if t.chars().any(|c| "{}<>".contains(c)) => {
-            vec![format!("{pad}  {{{}}}", json!(t))]
-        }
-        Some(t) => vec![format!("{pad}  {t}")],
+        Some(t) => vec![format!("{pad}  {}", doc::jsx_text(t))],
         None if let Some(svg) = doc::path_svg(n, true) => vec![format!("{pad}  {svg}")],
         None => doc::children(d, id)
             .iter()

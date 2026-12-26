@@ -1091,17 +1091,18 @@ fn caret_line(painter: &Painter, tab: &Tab, sc: Cam, id: &str, buf: &str, caret:
     let wrap = if size_mode(s.get("width")) == SizeMode::Fit {
         f32::INFINITY
     } else {
-        r.width() + 0.5
+        canvas::content_box(s, r).width() + 0.5
     };
     let g = canvas::galley(s, buf, wrap, sc.zoom, &tokens, 1.0);
     let sr = sc.to_screen(r);
+    let inner = sc.to_screen(canvas::content_box(s, r));
     let x = match g.align {
-        crate::text::Align::Center => sr.center().x,
-        crate::text::Align::Max => sr.right(),
-        crate::text::Align::Min => sr.left(),
+        crate::text::Align::Center => inner.center().x,
+        crate::text::Align::Max => inner.right(),
+        crate::text::Align::Min => inner.left(),
     };
     let (c, h) = g.caret(caret);
-    let top = Pos2::new(x, sr.top()) + c.to_vec2();
+    let top = Pos2::new(x, inner.top()) + c.to_vec2();
     let h = h.max(12.0 * sc.zoom);
     painter.line_segment([top, top + Vec2::new(0.0, h)], Stroke::new(1.5, ACCENT));
     painter.rect_stroke(

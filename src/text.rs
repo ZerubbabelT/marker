@@ -1,7 +1,9 @@
 //! Text layout for the canvas with cosmic-text, the shaper GPUI itself uses on Linux, so laid-out text and the
 //! text GPUI draws agree. Layout gives line breaks and every glyph's position; drawing happens elsewhere.
 use crate::geom::{Color32, Pos2, Vec2, pos2, vec2};
-use cosmic_text::{Attrs, Buffer, Family, FontSystem, Metrics, Shaping, Weight, fontdb};
+use cosmic_text::{
+    Attrs, Buffer, Fallback, Family, FontSystem, Metrics, PlatformFallback, Shaping, Weight, fontdb,
+};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 /// Inter in the canvas weights, and Geist Mono for readouts.
@@ -14,19 +16,50 @@ pub const FONTS: [&[u8]; 6] = [
     include_bytes!("../assets/fonts/GeistMono-Medium.ttf"),
 ];
 
-/// Only our own fonts, so layout is the same on every machine.
-fn fonts() -> MutexGuard<'static, FontSystem> {
-    static FS: OnceLock<Mutex<FontSystem>> = OnceLock::new();
-    FS.get_or_init(|| {
+/// Our own fonts, so layout is the same on every machine. `system` adds the ones installed here, for emoji and
+/// scripts ours don't have; they're only read once such text turns up.
+pub fn font_db(system: bool) -> &'static Arc<fontdb::Database> {
+    static DBS: [OnceLock<Arc<fontdb::Database>>; 2] = [const { OnceLock::new() }; 2];
+    DBS[usize::from(system)].get_or_init(|| {
         let mut db = fontdb::Database::new();
         for f in FONTS {
             db.load_font_data(f.to_vec());
         }
         db.set_sans_serif_family("Inter");
-        Mutex::new(FontSystem::new_with_locale_and_db("en-US".into(), db))
+        if system {
+            let mut found = fontdb::Database::new();
+            found.load_system_fonts();
+            let is = |f: &fontdb::FaceInfo, name: &str| f.families.iter().any(|(n, _)| n == name);
+            // An installed Inter mustn't stand in for ours.
+            let ours = [FontFamily::Inter(400).name(), FontFamily::Mono.name()];
+            let mut faces: Vec<_> = found
+                .faces()
+                .filter(|f| !ours.iter().any(|name| is(f, name)))
+                .collect();
+            // resvg takes the first font that has the character; cosmic-text goes by its own list.
+            let first = PlatformFallback.common_fallback();
+            faces.sort_by_key(|f| {
+                let rank = first.iter().position(|name| is(f, name));
+                let plain = f.style == fontdb::Style::Normal && f.weight == Weight::NORMAL;
+                (rank.unwrap_or(first.len()), !plain)
+            });
+            for f in faces {
+                db.push_face_info(f.clone());
+            }
+        }
+        Arc::new(db)
     })
-    .lock()
-    .unwrap_or_else(|e| e.into_inner())
+}
+
+fn fonts(system: bool) -> MutexGuard<'static, FontSystem> {
+    static FS: [OnceLock<Mutex<FontSystem>>; 2] = [const { OnceLock::new() }; 2];
+    FS[usize::from(system)]
+        .get_or_init(|| {
+            let db = fontdb::Database::clone(font_db(system));
+            Mutex::new(FontSystem::new_with_locale_and_db("en-US".into(), db))
+        })
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -97,6 +130,8 @@ pub struct Glyph {
     pub x: f32,
     /// Byte offset of `chr` in the text.
     pub byte: usize,
+    /// Drawn as one with the character before it: an accent, or the rest of an emoji.
+    pub joined: bool,
 }
 
 pub struct Row {
@@ -114,6 +149,12 @@ pub struct Row {
 impl Row {
     pub fn text(&self) -> String {
         self.glyphs.iter().map(|g| g.chr).collect()
+    }
+
+    /// What's drawn as one, and where it starts.
+    pub fn clusters(&self) -> impl Iterator<Item = (String, f32)> {
+        let clusters = self.glyphs.chunk_by(|_, b| b.joined);
+        clusters.map(|c| (c.iter().map(|g| g.chr).collect(), c[0].x))
     }
 }
 
@@ -247,9 +288,16 @@ pub fn scaled(g: &Arc<Galley>, scale: f32) -> Arc<Galley> {
 }
 
 fn shape(job: Job) -> Arc<Galley> {
+    shape_with(&job, false)
+        .or_else(|| shape_with(&job, true))
+        .unwrap()
+}
+
+/// None if our own fonts lack a character, unless `system` fonts were allowed already.
+fn shape_with(job: &Job, system: bool) -> Option<Arc<Galley>> {
     let size = job.font.size.max(0.1);
     let lh = job.line_height.unwrap_or(size * NORMAL).max(0.1);
-    let mut fs = fonts();
+    let mut fs = fonts(system);
     let mut buf = Buffer::new(&mut fs, Metrics::new(size, lh));
     let mut b = buf.borrow_with(&mut fs);
     b.set_size(job.wrap.is_finite().then_some(job.wrap.max(1.0)), None);
@@ -270,14 +318,22 @@ fn shape(job: Job) -> Arc<Galley> {
     let mut w: f32 = 0.0;
     for run in b.layout_runs() {
         let line = starts.get(run.line_i).copied().unwrap_or(0);
-        let mut glyphs = vec![];
-        for g in run.glyphs {
+        if !system && run.glyphs.iter().any(|g| g.glyph_id == 0) {
+            return None;
+        }
+        let mut glyphs: Vec<Glyph> = vec![];
+        for (at, g) in run.glyphs.iter().enumerate() {
+            // Several glyphs can draw one cluster; its characters are listed once.
+            if at > 0 && run.glyphs[at - 1].start == g.start {
+                continue;
+            }
             let s = &run.text[g.start..g.end];
             for (k, (i, chr)) in s.char_indices().enumerate() {
                 glyphs.push(Glyph {
                     chr,
                     x: g.x + g.w * k as f32 / s.chars().count() as f32,
                     byte: line + g.start + i,
+                    joined: k > 0,
                 });
             }
         }
@@ -300,15 +356,15 @@ fn shape(job: Job) -> Arc<Galley> {
         });
     }
     let h = rows.last().map_or(lh, |r| r.top + r.height);
-    Arc::new(Galley {
-        text: job.text,
+    Some(Arc::new(Galley {
+        text: job.text.clone(),
         font: job.font,
         color: job.color,
         letter_spacing: job.letter_spacing,
         align: job.align,
         rows,
         size: vec2(w, h),
-    })
+    }))
 }
 
 /// One line, no wrapping, left-aligned.

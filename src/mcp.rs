@@ -13,7 +13,10 @@ use serde_json::{Value, json};
 use std::{
     collections::HashMap,
     rc::Rc,
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{
+        LazyLock, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
@@ -21,6 +24,57 @@ static NEXT_ID: AtomicU64 = AtomicU64::new(0);
 fn new_id() -> String {
     let ms = crate::server::now_ms();
     format!("mcp-{ms:x}-{}", NEXT_ID.fetch_add(1, Ordering::Relaxed))
+}
+
+/// What each outside agent works on, by its MCP session.
+// ponytail: never cleared, a few bytes per agent until marker closes.
+static SESSIONS: LazyLock<Mutex<HashMap<String, Session>>> = LazyLock::new(Default::default);
+const SESSION: &str = "mcp-session-id";
+
+struct Session {
+    file: String,
+    /// The file last seen in front, so the agent hears once when that changes.
+    front: String,
+}
+
+/// The file an outside agent's call is about: the one it names, else the one it has been working on, else the one
+/// in front. So it stays on its file while the user, or another agent, opens a different one.
+fn file_for(app: &App, session: Option<&str>, args: &Value) -> Result<String, String> {
+    if let Some(id) = args["fileId"].as_str() {
+        return match crate::server::valid_id(id) && app.exists(id) {
+            true => Ok(id.into()),
+            false => Err(format!("No file {id}. list_files has the ids.")),
+        };
+    }
+    let sessions = SESSIONS.lock().unwrap_or_else(|e| e.into_inner());
+    let known = session
+        .and_then(|s| sessions.get(s))
+        .map(|s| s.file.clone());
+    Ok(known.unwrap_or_else(crate::server::active_file))
+}
+
+/// Remembers the file the agent's call was about. If the user has opened another one meanwhile, returns a note
+/// about it: the next task may be for that file.
+fn remember(app: &App, session: &str, file: &str) -> Option<String> {
+    let front = crate::server::active_file();
+    let mut sessions = SESSIONS.lock().unwrap_or_else(|e| e.into_inner());
+    let s = sessions.entry(session.into()).or_insert_with(|| Session {
+        file: file.into(),
+        front: front.clone(),
+    });
+    s.file = file.into();
+    let moved = s.front != front && front != file;
+    s.front = front.clone();
+    drop(sessions);
+    let name = |f: &str| app.doc(f)["name"].as_str().unwrap_or("").to_string();
+    moved.then(|| {
+        format!(
+            "You're working on \"{}\" ({file}). The user now has \"{}\" ({front}) open. Keep going here, unless \
+             they ask about that one: then pass its fileId once to switch.",
+            name(file),
+            name(&front)
+        )
+    })
 }
 
 pub async fn handle(
@@ -81,7 +135,9 @@ fn respond(
     let Some(id) = req.get("id").cloned() else {
         return StatusCode::ACCEPTED.into_response(); // notification
     };
-    let result = match req["method"].as_str().unwrap_or("") {
+    let method = req["method"].as_str().unwrap_or("");
+    let session = headers.get(SESSION).and_then(|s| s.to_str().ok());
+    let result = match method {
         "initialize" => Ok(json!({
             "protocolVersion": req["params"]["protocolVersion"].as_str().unwrap_or("2025-06-18"),
             "capabilities": { "tools": {} },
@@ -92,36 +148,55 @@ fn respond(
                 so frames reflow when resized; use position:absolute only for overlapping decoration. \
                 New artboards get a free place in rows of about four, so don't set their left or top. If you do arrange \
                 them, use rows instead of one long line, and check get_basic_info so none overlap. \
-                Omit fileId to use the file open in the app. If the file is still called Untitled, name it with rename_file."
+                Omit fileId to use the file open in the app when you start; you stay on it if the user opens another. \
+                To switch, pass a fileId once (list_files has them). If the file is still called Untitled, name it with rename_file."
         })),
         "ping" => Ok(json!({})),
-        "tools/list" => Ok(json!({ "tools": tools() })),
+        "tools/list" => {
+            let mut tools = tools();
+            if file.is_some()
+                && let Some(t) = tools.as_array_mut()
+            {
+                t.retain(|t| t["name"] != "list_files");
+            }
+            Ok(json!({ "tools": tools }))
+        }
         "tools/call" => {
             let mut args = req["params"]["arguments"].clone();
             if !args.is_object() {
                 args = json!({});
             }
-            if let Some(f) = file.filter(|_| args["fileId"].is_null()) {
+            let name = req["params"]["name"].as_str().unwrap_or("");
+            // The built-in agent can only touch its chat's file.
+            let on = match file {
+                Some(f) => Ok(f.to_string()),
+                None => file_for(app, session, &args),
+            };
+            let done = on.and_then(|f| {
                 args["fileId"] = json!(f);
-            }
-            Ok(
-                match call(
-                    app,
-                    from,
-                    req["params"]["name"].as_str().unwrap_or(""),
-                    &args,
-                ) {
-                    Ok(content) => {
-                        if from == crate::agent::CLIENT {
-                            crate::agent::point_at(app, &args, &content);
-                        }
-                        json!({ "content": content })
+                let mut content = match name {
+                    "list_files" if file.is_none() => list_files(app),
+                    _ => call(app, from, name, &args)?,
+                };
+                if let (None, Some(s)) = (file, session)
+                    && let Some(note) = remember(app, s, &f)
+                    && let Some(c) = content.as_array_mut()
+                {
+                    c.push(json!({ "type": "text", "text": note }));
+                }
+                Ok(content)
+            });
+            Ok(match done {
+                Ok(content) => {
+                    if from == crate::agent::CLIENT {
+                        crate::agent::point_at(app, &args, &content);
                     }
-                    Err(e) => {
-                        json!({ "content": [{ "type": "text", "text": e }], "isError": true })
-                    }
-                },
-            )
+                    json!({ "content": content })
+                }
+                Err(e) => {
+                    json!({ "content": [{ "type": "text", "text": e }], "isError": true })
+                }
+            })
         }
         m => Err(json!({ "code": -32601, "message": format!("Method not found: {m}") })),
     };
@@ -130,20 +205,46 @@ fn respond(
         Ok(r) => resp["result"] = r,
         Err(e) => resp["error"] = e,
     }
-    Json(resp).into_response()
+    let mut resp = Json(resp).into_response();
+    if method == "initialize"
+        && file.is_none()
+        && let Ok(id) = uuid::Uuid::new_v4().to_string().parse()
+    {
+        resp.headers_mut().insert(SESSION, id);
+    }
+    resp
+}
+
+/// Every file, the last edited first, and which one is in front.
+fn list_files(app: &App) -> Value {
+    let front = crate::server::active_file();
+    let mut ids = crate::server::list_files();
+    // A new file isn't on disk until its first edit.
+    if !ids.contains(&front) && app.exists(&front) {
+        ids.insert(0, front.clone());
+    }
+    let files: Vec<Value> = ids
+        .iter()
+        .map(|id| json!({ "fileId": id, "name": app.doc(id)["name"], "open": *id == front, "edited": crate::server::ago(id, false) }))
+        .collect();
+    json!([{ "type": "text", "text": json!(files).to_string() }])
 }
 
 pub fn tools() -> Value {
     let file =
-        json!({ "type": "string", "description": "File id (default: the file open in the app)" });
+        json!({ "type": "string", "description": "File id (default: the file you're working on)" });
     let styles = json!({ "type": "object", "description": "camelCase CSS properties" });
     let ids = json!({ "type": "array", "items": { "type": "string" } });
+    // Asked for with the design: reminded to use rename_file, agents often don't.
+    let file_name = json!({ "type": "string", "description": "What the whole file is about, in a few words. Names it if it's still Untitled; ignored if it has a name" });
     let tool = |name: &str, desc: &str, props: Value, req: &[&str]| {
         let mut p = props;
         p["fileId"] = file.clone();
         json!({ "name": name, "description": desc, "inputSchema": { "type": "object", "properties": p, "required": req } })
     };
     json!([
+        { "name": "list_files", "description": "The user's files: id, name, when each was edited, and which is open in the app.",
+          "inputSchema": { "type": "object", "properties": {} } },
         tool(
             "get_basic_info",
             "The file's name, and its pages and their artboards with sizes and places.",
@@ -165,8 +266,8 @@ pub fn tools() -> Value {
         tool(
             "create_artboard",
             "Create a top-level artboard (Frame) on a page (default: the first). Leave out left and top: marker puts it in the next free place, in rows.",
-            json!({ "name": { "type": "string" }, "styles": styles, "pageId": { "type": "string" } }),
-            &[]
+            json!({ "name": { "type": "string" }, "styles": styles, "pageId": { "type": "string" }, "fileName": file_name }),
+            &["fileName"]
         ),
         tool(
             "create_node",
@@ -202,9 +303,10 @@ pub fn tools() -> Value {
             "write_html",
             "Create nodes from HTML with inline styles (one artboard per top-level element when there is no parentId). \
              Lay out with flexbox (display:flex, gap, padding, flexWrap, flexGrow, width:'100%'), not absolute \
-             positions, so the design reflows when its frame is resized.",
-            json!({ "html": { "type": "string" }, "parentId": { "type": "string" } }),
-            &["html"]
+             positions, so the design reflows when its frame is resized. A text layer has one style: put words that \
+             look different in elements of their own, side by side in a flex row.",
+            json!({ "html": { "type": "string" }, "parentId": { "type": "string" }, "fileName": file_name }),
+            &["html", "fileName"]
         ),
         tool(
             "duplicate_nodes",
@@ -285,14 +387,28 @@ pub fn call(app: &App, from: u64, name: &str, a: &Value) -> Result<Value, String
         );
     }
     let mut content = vec![json!({ "type": "text", "text": call_text(app, from, name, a)? })];
-    // Agents skip naming the file unless they're told while they work.
-    if matches!(name, "create_artboard" | "create_node" | "write_html")
-        && open(app, a)?.1["name"] == doc::UNTITLED
-    {
-        let hint = "This file is still called Untitled. Name it after what you're designing with rename_file.";
-        content.push(json!({ "type": "text", "text": hint }));
+    if matches!(name, "create_artboard" | "create_node" | "write_html") {
+        let (file, d) = open(app, a)?;
+        if d["name"] == doc::UNTITLED {
+            if let Some(name) = clean_name(&a["fileName"]) {
+                app.apply(&file, from, &[doc_name(&name)]);
+            } else {
+                let hint = "This file is still called Untitled. Name it after what you're designing with rename_file.";
+                content.push(json!({ "type": "text", "text": hint }));
+            }
+        }
     }
     Ok(json!(content))
+}
+
+fn doc_name(name: &str) -> Value {
+    json!({ "type": "add", "path": "/name", "value": name })
+}
+
+/// A file name on one line, None if there's nothing in it.
+fn clean_name(v: &Value) -> Option<String> {
+    let words: Vec<&str> = v.as_str()?.split_whitespace().collect();
+    Some(words.join(" ")).filter(|n| !n.is_empty())
 }
 
 /// The file a call is about, and its document.
@@ -532,12 +648,7 @@ fn call_text(app: &App, from: u64, name: &str, a: &Value) -> Result<String, Stri
             edits
         }
         "rename_file" => {
-            let name = a["name"].as_str().unwrap_or("").split_whitespace();
-            let name = name.collect::<Vec<_>>().join(" ");
-            if name.is_empty() {
-                return Err("name is required".into());
-            }
-            vec![json!({ "type": "add", "path": "/name", "value": name })]
+            vec![doc_name(&clean_name(&a["name"]).ok_or("name is required")?)]
         }
         "find_nodes" => {
             let q = a["query"].as_str().unwrap_or("").to_lowercase();
@@ -777,8 +888,13 @@ mod tests {
         let r = tool(
             &app,
             "write_html",
-            json!({ "html": "<div data-label='Card' style='width: 300px; padding: 16px; background: #fff'><p style='font-size: 20px'>Hello <b>there</b></p></div>" }),
+            json!({ "html": "<div data-label='Card' style='width: 300px; padding: 16px; background: #fff'><p style='font-size: 20px'>Hello <b>there</b></p></div>", "fileName": "Shop" }),
         );
+        assert_eq!(app.doc("f")["name"], "Shop", "it was Untitled");
+        let none = json!({});
+        remember(&app, "agent", "f");
+        assert_eq!(file_for(&app, Some("agent"), &none).unwrap(), "f");
+        assert!(file_for(&app, None, &json!({ "fileId": "nope" })).is_err());
         let card = r["created"][0].as_str().unwrap().to_string();
         let d = app.doc("f");
         assert_eq!(

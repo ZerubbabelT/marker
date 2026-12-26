@@ -135,6 +135,11 @@ impl App {
         self.with_room(file_id, |r| r.selection.clone())
     }
 
+    /// Whether it's a file: open in the app (maybe not saved yet), or on disk.
+    pub fn exists(&self, file_id: &str) -> bool {
+        self.rooms.lock().unwrap().contains_key(file_id) || path(file_id).exists()
+    }
+
     pub fn doc(&self, file_id: &str) -> Value {
         self.with_room(file_id, |r| r.doc.clone())
     }
