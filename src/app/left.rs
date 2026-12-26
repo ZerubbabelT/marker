@@ -372,34 +372,44 @@ fn layers(
             );
         }
     }
-    let mut tree = v_flex().py_1();
     // `inside`: under a selected layer, tinted a shade lighter than the panel.
     let mut stack: Vec<(String, usize, bool)> =
         roots.into_iter().rev().map(|r| (r, 0, false)).collect();
+    let Some(tab) = ws.tab() else { return v_flex() };
+    let mut rows = vec![];
     while let Some((id, depth, inside)) = stack.pop() {
-        let (open, kids, selected) = {
-            let tab = ws.tab().unwrap();
-            (
-                tab.expanded.contains(&id),
-                index.get(&id).cloned().unwrap_or_default(),
-                tab.is_selected(&id),
-            )
-        };
-        tree = tree.child(layer_row(
-            ws,
-            &id,
-            depth,
-            !kids.is_empty(),
-            open,
-            inside && !selected,
-            window,
-            cx,
-        ));
+        let (open, selected) = (tab.expanded.contains(&id), tab.is_selected(&id));
+        let kids = index.get(&id).map_or(&[][..], |k| k);
         if open {
             let inside = inside || selected;
-            stack.extend(kids.into_iter().rev().map(|k| (k, depth + 1, inside)));
+            stack.extend(kids.iter().rev().map(|k| (k.clone(), depth + 1, inside)));
         }
+        rows.push((id, depth, !kids.is_empty(), open, inside && !selected));
     }
+    // Only the rows in view are built, or a big file's thousands would slow every frame. The view is at most the
+    // window's height, and a list that just got shorter still shows its end.
+    let rows_in = |y: gpui_kit::Pixels| (y / px(ROW)).max(0.0) as usize;
+    let shown = rows_in(window.viewport_size().height) + 2;
+    let first = rows_in(-ws.layers_scroll.offset().y).min(rows.len().saturating_sub(shown));
+    let last = (first + shown).min(rows.len());
+    // A layer's typed name is saved as its label is built, so that one is built out of view too.
+    if let Some(tab) = ws.tab()
+        && let Some((key, name)) = tab.renaming.clone()
+        && let Some(id) = key.strip_prefix("node:")
+        && tab.doc["nodes"][id].is_object()
+        && !rows[first..last].iter().any(|row| row.0 == id)
+    {
+        ws.rename_label(key, name, window, cx);
+    }
+    let space = |rows: usize| div().flex_none().h(px(ROW * rows as f32));
+    let mut tree = v_flex().py_1().child(space(first));
+    let below = space(rows.len() - last);
+    for (id, depth, has_kids, open, inside) in rows.drain(first..last) {
+        tree = tree.child(layer_row(
+            ws, &id, depth, has_kids, open, inside, window, cx,
+        ));
+    }
+    let tree = tree.child(below);
     v_flex()
         .size_full()
         .child(list)
@@ -410,6 +420,7 @@ fn layers(
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scroll()
+                .track_scroll(&ws.layers_scroll)
                 .on_hover(cx.listener(|ws, hovered: &bool, _, cx| {
                     if !hovered && let Some(t) = ws.tab_mut() {
                         t.hover = None;
@@ -420,6 +431,9 @@ fn layers(
                 .children(comps),
         )
 }
+
+/// A sidebar list row's height.
+const ROW: f32 = 28.0;
 
 /// A sidebar list row: full width, hover and selected backgrounds from the theme.
 /// The 10 px tree caret.
@@ -446,7 +460,8 @@ const ROW_ICON: gpui_kit::Hsla = gpui_kit::Hsla {
 fn row(id: impl Into<gpui_kit::ElementId>, selected: bool) -> gpui_kit::Stateful<Div> {
     h_flex()
         .id(id)
-        .h(px(28.))
+        .h(px(ROW))
+        .flex_none()
         .w_full()
         .pr(px(8.))
         .cursor_pointer()

@@ -1,6 +1,6 @@
 //! Draws the canvas's shapes (`crate::draw`, the same list MCP screenshots rasterize) with GPUI:
 //! quads, shadows, images, paths, and text shaped by GPUI at the positions the layout gave it.
-use crate::draw::{CornerRadius, Image, Shape, Stroke, StrokeKind, stroke_rect};
+use crate::draw::{CornerRadius, Image, Shape, Source, Stroke, StrokeKind, stroke_rect};
 use crate::geom::{Color32, Pos2, Rect, vec2};
 use crate::text::Galley;
 use gpui_kit::{
@@ -8,19 +8,86 @@ use gpui_kit::{
     PathBuilder, Pixels, RenderImage, Rgba, SharedString, TextAlign, TextRun, Window, point, px,
     size,
 };
-use std::{cell::RefCell, collections::HashMap, sync::Arc};
+use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::Arc};
 
 /// GPU copies of the images shapes show, by image key.
+#[derive(Clone, Default)]
+pub struct Images {
+    copies: Rc<RefCell<HashMap<String, Loaded>>>,
+    /// The file images drawn this frame and the most detail each needs: one can be shown at several sizes.
+    wanted: Rc<RefCell<HashMap<String, (Arc<Image>, u32)>>>,
+}
+
+/// An image as large as it's shown, or up to four times that: a smaller copy is made only once it saves enough.
 #[derive(Default)]
-pub struct Images(RefCell<HashMap<String, Arc<RenderImage>>>);
+struct Loaded {
+    /// None until it's loaded, or if it can't be.
+    image: Option<Arc<RenderImage>>,
+    /// How many times `image` was halved.
+    halved: u32,
+    loading: bool,
+    failed: bool,
+}
+
+/// How many times an image `size` can be halved and still fill `shown` screen pixels.
+fn halvings(size: [u32; 2], shown: [f32; 2]) -> u32 {
+    let spare = (size[0] as f32 / shown[0]).min(size[1] as f32 / shown[1]);
+    spare.max(1.0).log2().min(12.0) as u32
+}
 
 impl Images {
-    fn get(&self, img: &Image) -> Arc<RenderImage> {
-        self.0
-            .borrow_mut()
+    /// The copy to draw `img` with at `shown` screen pixels: the last one loaded, until a better one arrives.
+    fn get(&self, img: &Arc<Image>, shown: [f32; 2]) -> Option<Arc<RenderImage>> {
+        let mut copies = self.copies.borrow_mut();
+        let copy = copies.entry(img.key.clone()).or_default();
+        if let Source::Made(rgba) = &img.source {
+            let make = || Arc::new(render_image(rgba));
+            return Some(copy.image.get_or_insert_with(make).clone());
+        }
+        let halved = halvings(img.size(), shown);
+        let mut wanted = self.wanted.borrow_mut();
+        let want = wanted
             .entry(img.key.clone())
-            .or_insert_with(|| Arc::new(render_image(&img.rgba)))
-            .clone()
+            .or_insert_with(|| (img.clone(), halved));
+        want.1 = want.1.min(halved);
+        copy.image.clone()
+    }
+
+    /// Loads, in the background, the images whose copy is missing, too coarse or far too big.
+    fn load(&self, window: &mut Window, cx: &mut App) {
+        let mut copies = self.copies.borrow_mut();
+        for (key, (img, halved)) in self.wanted.take() {
+            let copy = copies.entry(key.clone()).or_default();
+            let fits = copy.image.is_some() && (copy.halved..copy.halved + 2).contains(&halved);
+            if fits || copy.loading || copy.failed {
+                continue;
+            }
+            copy.loading = true;
+            let size = img.size().map(|v| (v >> halved).max(1));
+            let load = cx
+                .background_executor()
+                .spawn(async move { img.rgba(size).map(|rgba| Arc::new(render_image(&rgba))) });
+            let all = self.clone();
+            window
+                .spawn(cx, async move |cx| {
+                    let image = load.await;
+                    let _ = cx.update(|window, _| {
+                        let mut copies = all.copies.borrow_mut();
+                        let copy = copies.entry(key).or_default();
+                        copy.loading = false;
+                        copy.failed = image.is_none();
+                        if copy.failed {
+                            return;
+                        }
+                        copy.halved = halved;
+                        if let Some(old) = std::mem::replace(&mut copy.image, image) {
+                            let _ = window.drop_image(old);
+                        }
+                        window.refresh();
+                    });
+                })
+                .detach();
+        }
     }
 
     pub fn paint(&self, shapes: Vec<(Rect, Shape)>, window: &mut Window, cx: &mut App) {
@@ -34,6 +101,9 @@ impl Images {
                 |window| self.shape(shape, window, cx),
             );
         }
+        // Once the whole frame is drawn: the dashboard paints each file's preview on its own.
+        let all = self.clone();
+        window.defer(cx, move |window, cx| all.load(window, cx));
     }
 
     fn shape(&self, shape: Shape, window: &mut Window, cx: &mut App) {
@@ -81,7 +151,10 @@ impl Images {
                 let full = vec2(rect.width() / uv.width(), rect.height() / uv.height());
                 let min = rect.min - vec2(uv.min.x * full.x, uv.min.y * full.y);
                 let image_bounds = bounds(Rect::from_min_size(min, full));
-                let image = self.get(&image);
+                let k = window.scale_factor();
+                let Some(image) = self.get(&image, [full.x * k, full.y * k]) else {
+                    return;
+                };
                 window.with_element_opacity(Some(opacity), |window| {
                     let _ = window.paint_image(
                         bounds(rect),

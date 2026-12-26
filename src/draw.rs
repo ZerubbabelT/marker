@@ -5,6 +5,7 @@ use crate::text::{self, Align, FontId, Galley};
 use std::{
     cell::RefCell,
     collections::HashMap,
+    path::PathBuf,
     rc::Rc,
     sync::{Arc, Mutex, OnceLock},
 };
@@ -78,10 +79,84 @@ impl Align2 {
     pub const CENTER_CENTER: Align2 = Align2(Align::Center, Align::Center);
 }
 
-/// Decoded pixels, shared by every shape that shows them. `key` identifies them for GPU caches.
+/// An image, shared by every shape that shows it. `key` identifies it for GPU caches.
 pub struct Image {
     pub key: String,
-    pub rgba: image::RgbaImage,
+    pub source: Source,
+}
+
+pub enum Source {
+    /// Made here (a gradient).
+    Made(image::RgbaImage),
+    /// A file, decoded where it's used: a design's photos would take gigabytes if they all stayed decoded.
+    File { path: PathBuf, size: [u32; 2] },
+}
+
+/// Longest side an image is drawn with: a 6000×4000 photo would otherwise take 96 MB.
+const MAX_SIDE: u32 = 4096;
+
+impl Source {
+    /// The image in a file, or None if it can't be read. Only looks at its size.
+    pub fn file(path: PathBuf) -> Option<Source> {
+        let read = image::ImageReader::open(&path).ok()?;
+        let (w, h) = read.with_guessed_format().ok()?.into_dimensions().ok()?;
+        let k = (MAX_SIDE as f32 / w.max(h) as f32).min(1.0);
+        let size = [w, h].map(|v| ((v as f32 * k).round() as u32).max(1));
+        Some(Source::File { path, size })
+    }
+}
+
+impl Image {
+    pub fn size(&self) -> [u32; 2] {
+        match &self.source {
+            Source::Made(rgba) => [rgba.width(), rgba.height()],
+            Source::File { size, .. } => *size,
+        }
+    }
+
+    /// The pixels at `size` or the image's own, whichever is smaller. Slow for a file, which is decoded each time.
+    pub fn rgba(&self, size: [u32; 2]) -> Option<image::RgbaImage> {
+        let [w, h] = size;
+        let img = match &self.source {
+            Source::Made(rgba) => rgba.clone(),
+            Source::File { path, .. } => image::load_from_memory(&std::fs::read(path).ok()?)
+                .ok()?
+                .to_rgba8(),
+        };
+        if w >= img.width() && h >= img.height() {
+            return Some(img);
+        }
+        // Averaged with their alpha multiplied in, or invisible pixels would darken the edges.
+        let mut img = img;
+        for p in img.pixels_mut() {
+            let a = p.0[3] as u32;
+            (0..3).for_each(|i| p.0[i] = ((p.0[i] as u32 * a + 127) / 255) as u8);
+        }
+        let mut img = image::imageops::thumbnail(&img, w, h);
+        for p in img.pixels_mut() {
+            let a = (p.0[3] as u32).max(1);
+            (0..3).for_each(|i| p.0[i] = ((p.0[i] as u32 * 255 + a / 2) / a).min(255) as u8);
+        }
+        Some(img)
+    }
+
+    /// As a data URI for SVG. A PNG file goes in as it is.
+    fn uri(&self) -> String {
+        let png = match &self.source {
+            Source::File { path, .. } if path.extension().is_some_and(|e| e == "png") => {
+                std::fs::read(path).ok()
+            }
+            _ => self.rgba(self.size()).map(|img| {
+                let mut out = std::io::Cursor::new(vec![]);
+                let _ = img.write_to(&mut out, image::ImageFormat::Png);
+                out.into_inner()
+            }),
+        };
+        format!(
+            "data:image/png;base64,{}",
+            crate::render::base64(&png.unwrap_or_default())
+        )
+    }
 }
 
 #[derive(Clone)]
@@ -300,18 +375,18 @@ pub fn stroke_rect(rect: Rect, width: f32, kind: StrokeKind) -> Rect {
     }
 }
 
-/// Cached images by key: asset URLs decode once, gradients render once per look and size.
-/// ponytail: never evicted; fine for a session's worth of assets, add an LRU if memory grows.
-pub fn cached(key: &str, make: impl FnOnce() -> Option<image::RgbaImage>) -> Option<Arc<Image>> {
+/// Cached images by key: asset files are looked up once, gradients render once per look and size.
+/// ponytail: never evicted; gradients are small and files hold no pixels.
+pub fn cached(key: &str, make: impl FnOnce() -> Option<Source>) -> Option<Arc<Image>> {
     static CACHE: OnceLock<Mutex<HashMap<String, Option<Arc<Image>>>>> = OnceLock::new();
     let cache = CACHE.get_or_init(Default::default);
     if let Some(i) = cache.lock().unwrap().get(key) {
         return i.clone();
     }
-    let img = make().map(|rgba| {
+    let img = make().map(|source| {
         Arc::new(Image {
             key: key.to_string(),
-            rgba,
+            source,
         })
     });
     cache.lock().unwrap().insert(key.to_string(), img.clone());
@@ -364,15 +439,6 @@ fn rrect(r: Rect, c: CornerRadius) -> String {
         se = n(se),
         sw = n(sw),
         nw = n(nw),
-    )
-}
-
-fn png_uri(img: &image::RgbaImage) -> String {
-    let mut out = std::io::Cursor::new(vec![]);
-    let _ = img.write_to(&mut out, image::ImageFormat::Png);
-    format!(
-        "data:image/png;base64,{}",
-        crate::render::base64(&out.into_inner())
     )
 }
 
@@ -519,7 +585,7 @@ pub fn shape_svg(
             let min = rect.min - vec2(uv.min.x * full.x, uv.min.y * full.y);
             let uri = images
                 .entry(image.key.clone())
-                .or_insert_with(|| png_uri(&image.rgba));
+                .or_insert_with(|| image.uri());
             *k += 1;
             *defs += &format!(
                 r#"<clipPath id="{pre}i{k}"><path d="{}"/></clipPath>"#,
@@ -652,5 +718,26 @@ mod tests {
         let img = rasterize(&p.take(), [10, 10]).unwrap();
         assert_eq!(img.get_pixel(5, 5).0, [255, 0, 0, 255]);
         assert_eq!(img.get_pixel(0, 0).0[3], 0);
+    }
+
+    #[test]
+    fn a_smaller_copy_keeps_its_colour_at_see_through_edges() {
+        // Red beside invisible black: half see-through, still red.
+        let rgba = image::RgbaImage::from_fn(8, 8, |x, _| {
+            image::Rgba(if x % 2 == 0 { [255, 0, 0, 255] } else { [0; 4] })
+        });
+        let source = Source::Made(rgba);
+        let img = Image {
+            key: String::new(),
+            source,
+        };
+        let small = img.rgba([4, 4]).unwrap();
+        assert_eq!(small.dimensions(), (4, 4));
+        let [r, g, b, a] = small.get_pixel(2, 2).0;
+        assert!(
+            r > 250 && g == 0 && b == 0 && (126..=129).contains(&a),
+            "{r} {g} {b} {a}"
+        );
+        assert_eq!(img.rgba([99, 99]).unwrap().dimensions(), (8, 8));
     }
 }
