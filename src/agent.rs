@@ -416,7 +416,8 @@ fn system(file: &str) -> String {
          ({file}) with the marker MCP tools; the user watches your edits appear live on the canvas. Nodes are CSS boxes: \
          styles are camelCase CSS (numbers are px), artboards are Frames whose parent is a page. Use write_html for new \
          layouts, update_styles and set_text_content for changes, and get_screenshot to check your work when it matters. \
-         When the user says \"this\" or \"the selection\", call get_selection. Keep replies short."
+         When the user says \"this\" or \"the selection\", call get_selection. If the file \
+         is still called Untitled, name it with rename_file. Keep replies short."
     )
 }
 
