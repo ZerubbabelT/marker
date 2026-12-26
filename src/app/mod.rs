@@ -40,7 +40,7 @@ use gpui_kit::{
     div, prelude::FluentBuilder, px, size,
 };
 use serde_json::{Value, json};
-use std::{collections::HashMap, rc::Rc, sync::Arc};
+use std::{collections::HashMap, sync::Arc};
 
 pub use canvas::{ACCENT, COMPONENT};
 
@@ -207,6 +207,7 @@ pub struct Workspace {
     /// The dashboard shows files as rows instead of cards.
     dash_list: bool,
     dash_scroll: ScrollHandle,
+    layers_scroll: ScrollHandle,
     /// Where the mouse wheel is gliding the dashboard to, and when it last moved.
     dash_glide: Option<(f32, std::time::Instant)>,
     /// The comment composer or thread open on the canvas.
@@ -216,7 +217,7 @@ pub struct Workspace {
     /// The file and whether the Comment tool was on when its public link was last checked for comments.
     comments_checked: (String, bool),
     wake: server::Wake,
-    painter: Rc<paint::Images>,
+    painter: paint::Images,
     canvas: CanvasState,
     canvas_focus: FocusHandle,
     /// Focused on the dashboard when nothing else is, so app-wide shortcuts (Ctrl +/-) have somewhere to land.
@@ -288,12 +289,13 @@ impl Workspace {
             save_failed: false,
             dash_list: false,
             dash_scroll: ScrollHandle::new(),
+            layers_scroll: ScrollHandle::new(),
             dash_glide: None,
             comment: None,
             was_writing: false,
             comments_checked: Default::default(),
             wake,
-            painter: Rc::default(),
+            painter: Default::default(),
             canvas: CanvasState::default(),
             canvas_focus: cx.focus_handle(),
             root_focus: cx.focus_handle(),
