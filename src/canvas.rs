@@ -557,7 +557,7 @@ pub fn instance_root(doc: &Value, id: &str) -> Option<String> {
 }
 
 /// The layer kind's icon, for the editor's layer list and the share page: thin-line 16 px glyphs that show a
-/// frame's layout direction, as Paper does.
+/// frame's layout direction, as Paper does. The plain box is left for shapes with nothing in them.
 pub fn layer_icon(doc: &Value, id: &str) -> &'static str {
     let n = &doc["nodes"][id];
     if n["isComponent"] == true {
@@ -573,17 +573,29 @@ pub fn layer_icon(doc: &Value, id: &str) -> &'static str {
         return "icons/pen-tool.svg";
     }
     let s = &n["styles"];
-    let root = parent_of(doc, id).is_some_and(|p| {
-        doc["pages"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .any(|q| q["id"] == *p)
-    });
+    let is_page = |p: &str| {
+        let mut pages = doc["pages"].as_array().into_iter().flatten();
+        pages.any(|q| q["id"] == p)
+    };
+    let has_kids = || {
+        let mut rels = doc["nodeRelationships"].as_object().into_iter().flatten();
+        rels.any(|(_, r)| {
+            r.as_str()
+                .and_then(|r| r.split_once(doc::SEP))
+                .is_some_and(|(p, _)| p == id)
+        })
+    };
+    let picture = || {
+        ["backgroundImage", "background"]
+            .iter()
+            .any(|k| s[k].as_str().is_some_and(|v| v.contains("url(")))
+    };
     match (s["display"].as_str(), s["flexDirection"].as_str()) {
         (Some("flex"), Some("column" | "column-reverse")) => "icons/mk-layer-column.svg",
         (Some("flex"), _) => "icons/mk-layer-row.svg",
-        _ if root => "icons/mk-layer-artboard.svg",
+        _ if has_kids() => "icons/mk-layer-artboard.svg",
+        _ if picture() => "icons/mk-layer-image.svg",
+        _ if parent_of(doc, id).is_some_and(|p| is_page(&p)) => "icons/mk-layer-artboard.svg",
         _ => "icons/mk-layer-box.svg",
     }
 }
