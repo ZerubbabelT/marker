@@ -19,7 +19,7 @@ use crate::{
     doc,
     editor::{
         edit::{finish_editing, start_editing},
-        tab::{Align, Tab, Tool, clipboard},
+        tab::{Align, Tab, Tool, clip_from_text, clip_text, clipboard},
     },
     files, server,
 };
@@ -497,7 +497,14 @@ impl Workspace {
         let srv = self.server.clone();
         let Some(tab) = self.tab_mut() else { return };
         if tab.copy() {
-            cx.write_to_clipboard(ClipboardItem::new_string(clipboard().unwrap().to_string()));
+            let clip = clipboard().unwrap();
+            // Cut layers are gone from the file, so theirs stays the whole design.
+            let text = if cut {
+                clip.to_string()
+            } else {
+                clip_text(&clip)
+            };
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
             if cut {
                 tab.delete_selected(&srv);
             }
@@ -514,6 +521,7 @@ impl Workspace {
         match serde_json::from_str::<Value>(&text)
             .ok()
             .filter(|v| v["markerClip"] == 1)
+            .or_else(|| clip_from_text(&srv, &text))
         {
             Some(c) => tab.paste(&srv, &c),
             None if text.trim_start().starts_with('<') && tab.paste_html(&srv, &text) => {}

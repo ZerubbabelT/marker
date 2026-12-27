@@ -1161,31 +1161,7 @@ impl Tab {
     /// The selection as a self-contained mini file (nodes + relationships + world rects of the roots).
     pub fn clip(&self) -> Option<Value> {
         let roots = self.top_selected();
-        if roots.is_empty() {
-            return None;
-        }
-        let (mut nodes, mut rels, mut rects) = (Map::new(), Map::new(), Map::new());
-        let mut stack = roots.clone();
-        while let Some(id) = stack.pop() {
-            nodes.insert(id.clone(), self.doc["nodes"][id.as_str()].clone());
-            if !roots.contains(&id) {
-                rels.insert(
-                    id.clone(),
-                    self.doc["nodeRelationships"][id.as_str()].clone(),
-                );
-            }
-            stack.extend(doc::children(&self.doc, &id));
-        }
-        for r in &roots {
-            let rc = self.world_rect(r);
-            rects.insert(
-                r.clone(),
-                json!([rc.min.x, rc.min.y, rc.width(), rc.height()]),
-            );
-        }
-        Some(
-            json!({ "markerClip": 1, "roots": roots, "nodes": nodes, "nodeRelationships": rels, "rects": rects }),
-        )
+        (!roots.is_empty()).then(|| clip_of(&self.file, &self.doc, &roots, |r| self.world_rect(r)))
     }
 
     /// Edits that insert `clip` under `parent` between sort keys `after`/`before`.
@@ -1655,11 +1631,74 @@ impl Tab {
     }
 }
 
-/// App-wide clipboard for layers (also mirrored to the system clipboard as JSON).
+/// App-wide clipboard for layers. The system clipboard gets `clip_text` of it.
 pub static CLIPBOARD: std::sync::Mutex<Option<Value>> = std::sync::Mutex::new(None);
 
 pub fn clipboard() -> Option<Value> {
     CLIPBOARD.lock().unwrap().clone()
+}
+
+fn clip_of(file: &str, doc: &Value, roots: &[String], rect: impl Fn(&str) -> Rect) -> Value {
+    let (mut nodes, mut rels, mut rects) = (Map::new(), Map::new(), Map::new());
+    let mut stack = roots.to_vec();
+    while let Some(id) = stack.pop() {
+        nodes.insert(id.clone(), doc["nodes"][id.as_str()].clone());
+        if !roots.contains(&id) {
+            rels.insert(id.clone(), doc["nodeRelationships"][id.as_str()].clone());
+        }
+        stack.extend(doc::children(doc, &id));
+    }
+    for r in roots {
+        let rc = rect(r);
+        rects.insert(
+            r.clone(),
+            json!([rc.min.x, rc.min.y, rc.width(), rc.height()]),
+        );
+    }
+    json!({ "markerClip": 1, "fileId": file, "fileName": doc["name"], "roots": roots, "nodes": nodes,
+        "nodeRelationships": rels, "rects": rects })
+}
+
+const CLIP_TEXT: &str = "Marker fileId ";
+
+/// What other apps get when layers are copied: where they are, for an agent to look up with the MCP tools.
+/// The whole design as JSON would fill its context.
+pub fn clip_text(clip: &Value) -> String {
+    let name = |v: &Value| {
+        let words: Vec<&str> = v.as_str().unwrap_or("").split_whitespace().collect();
+        words.join(" ").chars().take(60).collect::<String>()
+    };
+    let file = clip["fileId"].as_str().unwrap_or("");
+    let mut out = format!(
+        "{CLIP_TEXT}{file} \"{}\", nodeIds:",
+        name(&clip["fileName"])
+    );
+    for id in clip["roots"].as_array().into_iter().flatten() {
+        let id = id.as_str().unwrap_or("");
+        out += &format!("\n{id} \"{}\"", name(&clip["nodes"][id]["label"]));
+    }
+    out
+}
+
+/// The layers `clip_text` wrote about: as they were when copied, or as they are now in their file if that copy
+/// is gone (marker was restarted, or the text comes from a clipboard history).
+pub fn clip_from_text(srv: &server::App, text: &str) -> Option<Value> {
+    if let Some(c) = clipboard().filter(|c| clip_text(c) == text) {
+        return Some(c);
+    }
+    let first = |line: &str| line.split_whitespace().next().unwrap_or("").to_string();
+    let mut lines = text.strip_prefix(CLIP_TEXT)?.lines();
+    let file = first(lines.next()?);
+    if !server::valid_id(&file) || !srv.exists(&file) {
+        return None;
+    }
+    let doc = srv.doc(&file);
+    let mut roots: Vec<String> = lines.map(first).collect();
+    roots.retain(|id| doc["nodes"][id.as_str()].is_object());
+    let layout = crate::render::layout(&doc, roots.first()?);
+    Some(clip_of(&file, &doc, &roots, |r| {
+        layout.rect(r).unwrap_or(Rect::ZERO)
+    }))
 }
 
 /// How much to scale an SVG when rasterizing it: 2× for sharpness, but no side past 8192 px, since a huge
