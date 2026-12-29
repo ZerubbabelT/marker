@@ -6,6 +6,7 @@ mod comments;
 mod connect;
 pub mod cursor;
 mod dashboard;
+mod font_menu;
 mod launcher;
 mod left;
 mod paint;
@@ -236,6 +237,7 @@ pub struct Workspace {
     /// The doc before the current slider drag, so its undo step restores the pre-drag value.
     slide_base: Option<Value>,
     agent: agent::AgentPanel,
+    fonts: font_menu::FontMenu,
     /// The agent picked in the Connect your agent dialog.
     connect_agent: usize,
     /// "Or, install manually" opened in the Connect dialog.
@@ -275,7 +277,10 @@ impl Workspace {
             .detach();
             Arc::new(move || notify.notify_one())
         };
+        let w = wake.clone();
+        crate::fonts::on_arrival(move || w());
         let agent = agent::AgentPanel::new(window, cx);
+        let fonts = font_menu::FontMenu::new(window, cx);
         let mut ws = Workspace {
             server,
             rt,
@@ -308,6 +313,7 @@ impl Workspace {
             slid: HashMap::new(),
             slide_base: None,
             agent,
+            fonts,
             connect_agent: 0,
             connect_manual: false,
             _subs: vec![],
@@ -1508,6 +1514,18 @@ pub(crate) const ICONS: &[(&str, &[u8])] = &[
     (
         "icons/mk-layer-column.svg",
         include_bytes!("../../assets/icons/mk-layer-column.svg"),
+    ),
+    (
+        "icons/mk-italic.svg",
+        include_bytes!("../../assets/icons/mk-italic.svg"),
+    ),
+    (
+        "icons/mk-underline.svg",
+        include_bytes!("../../assets/icons/mk-underline.svg"),
+    ),
+    (
+        "icons/mk-strike.svg",
+        include_bytes!("../../assets/icons/mk-strike.svg"),
     ),
     (
         "icons/mk-layer-image.svg",

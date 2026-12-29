@@ -4,9 +4,9 @@ use crate::draw::{CornerRadius, Image, Shape, Source, Stroke, StrokeKind, stroke
 use crate::geom::{Color32, Pos2, Rect, vec2};
 use crate::text::Galley;
 use gpui_kit::{
-    App, BorderStyle, Bounds, BoxShadow, Corners, Edges, Font, FontWeight, Hsla, PaintQuad,
-    PathBuilder, Pixels, RenderImage, Rgba, SharedString, TextAlign, TextRun, Window, point, px,
-    size,
+    App, BorderStyle, Bounds, BoxShadow, Corners, Edges, Font, FontStyle, FontWeight, Hsla,
+    PaintQuad, PathBuilder, Pixels, RenderImage, Rgba, SharedString, TextAlign, TextRun, Window,
+    point, px, size,
 };
 use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::Arc};
 
@@ -298,13 +298,23 @@ fn text(pos: Pos2, g: &Galley, angle: f32, window: &mut Window, cx: &mut App) {
 }
 
 fn upright_text(pos: Pos2, g: &Galley, window: &mut Window, cx: &mut App) {
+    let ts = window.text_system().clone();
+    let new = crate::fonts::take_new();
+    if !new.is_empty() {
+        let _ = ts.add_fonts(new);
+    }
+    let face = g.font.face;
     let font = Font {
-        weight: FontWeight(g.font.family.weight() as f32),
-        ..gpui_kit::font(g.font.family.name())
+        weight: FontWeight(face.weight as f32),
+        style: if face.italic {
+            FontStyle::Italic
+        } else {
+            FontStyle::Normal
+        },
+        ..gpui_kit::font(face.family)
     };
     let c = color(g.color);
     let spaced = g.letter_spacing != 0.0;
-    let ts = window.text_system().clone();
     for row in &g.rows {
         let Some(first) = row.glyphs.first() else {
             continue;

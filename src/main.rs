@@ -5,6 +5,7 @@ mod doc;
 mod draw;
 mod editor;
 mod files;
+mod fonts;
 mod geom;
 mod host;
 mod html;
@@ -17,6 +18,8 @@ mod text;
 fn main() {
     app::cursor::install();
     server::sweep_unused();
+    // Reading the installed fonts takes a moment: have them by the time a file needs one.
+    std::thread::spawn(fonts::families);
     let app = server::App::default();
     let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
     let addr = std::env::var("ADDR").unwrap_or_else(|_| "127.0.0.1:29980".into());

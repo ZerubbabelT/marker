@@ -1,8 +1,10 @@
 //! Text layout for the canvas with cosmic-text, the shaper GPUI itself uses on Linux, so laid-out text and the
 //! text GPUI draws agree. Layout gives line breaks and every glyph's position; drawing happens elsewhere.
+use crate::fonts::Face;
 use crate::geom::{Color32, Pos2, Vec2, pos2, vec2};
 use cosmic_text::{
-    Attrs, Buffer, Fallback, Family, FontSystem, Metrics, PlatformFallback, Shaping, Weight, fontdb,
+    Attrs, Buffer, Fallback, Family, FontSystem, Metrics, PlatformFallback, Shaping, Style, Weight,
+    fontdb,
 };
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
@@ -16,50 +18,100 @@ pub const FONTS: [&[u8]; 6] = [
     include_bytes!("../assets/fonts/GeistMono-Medium.ttf"),
 ];
 
-/// Our own fonts, so layout is the same on every machine. `system` adds the ones installed here, for emoji and
-/// scripts ours don't have; they're only read once such text turns up.
-pub fn font_db(system: bool) -> &'static Arc<fontdb::Database> {
-    static DBS: [OnceLock<Arc<fontdb::Database>>; 2] = [const { OnceLock::new() }; 2];
-    DBS[usize::from(system)].get_or_init(|| {
+/// A font a design uses that isn't one of ours.
+pub enum NewFont {
+    Fetched(Vec<u8>),
+    Installed(fontdb::FaceInfo),
+}
+
+impl NewFont {
+    fn add_to(&self, db: &mut fontdb::Database) {
+        match self {
+            NewFont::Fetched(bytes) => db.load_font_data(bytes.clone()),
+            NewFont::Installed(f) => {
+                db.push_face_info(f.clone());
+            }
+        }
+    }
+}
+
+static DBS: Mutex<[Option<Arc<fontdb::Database>>; 2]> = Mutex::new([None, None]);
+static SYSTEMS: [Mutex<Option<FontSystem>>; 2] = [Mutex::new(None), Mutex::new(None)];
+
+/// Makes a font usable in layout and exports.
+pub fn add_font(font: NewFont) {
+    for system in [false, true] {
+        // The fonts installed here are all in the second one, once that's needed.
+        if system && matches!(font, NewFont::Installed(_)) {
+            continue;
+        }
+        let mut fs = SYSTEMS[usize::from(system)]
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if !system {
+            font_db(false); // made, if it wasn't
+        }
+        if let Some(fs) = fs.as_mut() {
+            font.add_to(fs.db_mut());
+        }
+        let mut dbs = DBS.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(db) = dbs[usize::from(system)].as_mut() {
+            font.add_to(Arc::make_mut(db));
+        }
+    }
+}
+
+/// Our own fonts and the ones designs use, so layout is the same on every machine. `system` adds the ones installed
+/// here, for emoji and scripts ours don't have; they're only read once such text turns up.
+pub fn font_db(system: bool) -> Arc<fontdb::Database> {
+    let mut dbs = DBS.lock().unwrap_or_else(|e| e.into_inner());
+    let own = dbs[0].get_or_insert_with(|| {
         let mut db = fontdb::Database::new();
         for f in FONTS {
             db.load_font_data(f.to_vec());
         }
         db.set_sans_serif_family("Inter");
-        if system {
-            let mut found = fontdb::Database::new();
-            found.load_system_fonts();
-            let is = |f: &fontdb::FaceInfo, name: &str| f.families.iter().any(|(n, _)| n == name);
-            // An installed Inter mustn't stand in for ours.
-            let ours = [FontFamily::Inter(400).name(), FontFamily::Mono.name()];
-            let mut faces: Vec<_> = found
-                .faces()
-                .filter(|f| !ours.iter().any(|name| is(f, name)))
-                .collect();
-            // resvg takes the first font that has the character; cosmic-text goes by its own list.
-            let first = PlatformFallback.common_fallback();
-            faces.sort_by_key(|f| {
-                let rank = first.iter().position(|name| is(f, name));
-                let plain = f.style == fontdb::Style::Normal && f.weight == Weight::NORMAL;
-                (rank.unwrap_or(first.len()), !plain)
-            });
-            for f in faces {
-                db.push_face_info(f.clone());
-            }
+        Arc::new(db)
+    });
+    if !system {
+        return own.clone();
+    }
+    let own = own.clone();
+    let all = dbs[1].get_or_insert_with(|| {
+        let mut db = fontdb::Database::clone(&own);
+        let is = |f: &fontdb::FaceInfo, name: &str| f.families.iter().any(|(n, _)| n == name);
+        // An installed Inter mustn't stand in for ours.
+        let ours = [Face::inter(400).family, Face::MONO.family];
+        let mut faces: Vec<_> = crate::fonts::installed()
+            .faces()
+            .filter(|f| !ours.iter().any(|name| is(f, name)))
+            .collect();
+        // resvg takes the first font that has the character; cosmic-text goes by its own list.
+        let first = PlatformFallback.common_fallback();
+        faces.sort_by_key(|f| {
+            let rank = first.iter().position(|name| is(f, name));
+            let plain = f.style == fontdb::Style::Normal && f.weight == Weight::NORMAL;
+            (rank.unwrap_or(first.len()), !plain)
+        });
+        for f in faces {
+            db.push_face_info(f.clone());
         }
         Arc::new(db)
-    })
+    });
+    all.clone()
 }
 
-fn fonts(system: bool) -> MutexGuard<'static, FontSystem> {
-    static FS: [OnceLock<Mutex<FontSystem>>; 2] = [const { OnceLock::new() }; 2];
-    FS[usize::from(system)]
-        .get_or_init(|| {
-            let db = fontdb::Database::clone(font_db(system));
-            Mutex::new(FontSystem::new_with_locale_and_db("en-US".into(), db))
-        })
+type Fonts = MutexGuard<'static, Option<FontSystem>>;
+
+fn fonts(system: bool) -> Fonts {
+    let mut fs = SYSTEMS[usize::from(system)]
         .lock()
-        .unwrap_or_else(|e| e.into_inner())
+        .unwrap_or_else(|e| e.into_inner());
+    fs.get_or_insert_with(|| {
+        let db = fontdb::Database::clone(&font_db(system));
+        FontSystem::new_with_locale_and_db("en-US".into(), db)
+    });
+    fs
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -71,42 +123,20 @@ pub enum Align {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum FontFamily {
-    /// Inter at a weight (400 … 900).
-    Inter(u32),
-    Mono,
-}
-
-impl FontFamily {
-    pub fn name(self) -> &'static str {
-        match self {
-            FontFamily::Inter(_) => "Inter",
-            FontFamily::Mono => "Geist Mono",
-        }
-    }
-    pub fn weight(self) -> u32 {
-        match self {
-            FontFamily::Inter(w) => w,
-            FontFamily::Mono => 500,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FontId {
     pub size: f32,
-    pub family: FontFamily,
+    pub face: Face,
 }
 
 impl FontId {
-    pub fn new(size: f32, family: FontFamily) -> Self {
-        FontId { size, family }
+    pub fn new(size: f32, face: Face) -> Self {
+        FontId { size, face }
     }
     pub fn proportional(size: f32) -> Self {
-        Self::new(size, FontFamily::Inter(400))
+        Self::new(size, Face::inter(400))
     }
     pub fn monospace(size: f32) -> Self {
-        Self::new(size, FontFamily::Mono)
+        Self::new(size, Face::MONO)
     }
 }
 
@@ -200,13 +230,45 @@ impl Galley {
     }
 }
 
-/// Inter's ascender + descender: CSS `line-height: normal`.
-const NORMAL: f32 = 1.2102;
+/// CSS `line-height: normal`, in font sizes: what the font asks for.
+fn normal_line(fs: &FontSystem, face: Face) -> f32 {
+    static KNOWN: Mutex<Vec<(Face, f32)>> = Mutex::new(vec![]);
+    let mut known = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(k) = known.iter().find(|k| k.0 == face) {
+        return k.1;
+    }
+    let query = fontdb::Query {
+        families: &[Family::Name(face.family)],
+        weight: Weight(face.weight),
+        style: slant(face),
+        ..Default::default()
+    };
+    let line = |data: &[u8], i: u32| {
+        let f = ttf_parser::Face::parse(data, i).ok()?;
+        let units = f32::from(f.ascender()) - f32::from(f.descender()) + f32::from(f.line_gap());
+        Some(units / f32::from(f.units_per_em()))
+    };
+    let db = fs.db();
+    let of_font = db
+        .query(&query)
+        .and_then(|id| db.with_face_data(id, line).flatten());
+    let k = of_font.filter(|k| *k > 0.0).unwrap_or(1.21);
+    known.push((face, k));
+    k
+}
+
+fn slant(face: Face) -> Style {
+    if face.italic {
+        Style::Italic
+    } else {
+        Style::Normal
+    }
+}
 
 /// Shaping is the canvas's hottest path (every text layer, every frame and every relayout), so galleys are
 /// memoised by their whole job. ponytail: cleared wholesale when full; an LRU if zooming thrashes it.
 pub fn layout(job: Job) -> Arc<Galley> {
-    type Key = (String, [u32; 5], Color32, u8);
+    type Key = (String, [u32; 4], Face, Color32, u8);
     static CACHE: OnceLock<Mutex<std::collections::HashMap<Key, Arc<Galley>>>> = OnceLock::new();
     let key: Key = (
         job.text.clone(),
@@ -215,8 +277,8 @@ pub fn layout(job: Job) -> Arc<Galley> {
             job.line_height.map_or(u32::MAX, f32::to_bits),
             job.letter_spacing.to_bits(),
             job.wrap.to_bits(),
-            job.font.family.weight() | (matches!(job.font.family, FontFamily::Mono) as u32) << 16,
         ],
+        job.font.face,
         job.color,
         job.align as u8,
     );
@@ -296,14 +358,20 @@ fn shape(job: Job) -> Arc<Galley> {
 /// None if our own fonts lack a character, unless `system` fonts were allowed already.
 fn shape_with(job: &Job, system: bool) -> Option<Arc<Galley>> {
     let size = job.font.size.max(0.1);
-    let lh = job.line_height.unwrap_or(size * NORMAL).max(0.1);
     let mut fs = fonts(system);
-    let mut buf = Buffer::new(&mut fs, Metrics::new(size, lh));
-    let mut b = buf.borrow_with(&mut fs);
+    let fs = fs.as_mut()?;
+    let face = job.font.face;
+    let lh = job
+        .line_height
+        .unwrap_or_else(|| size * normal_line(fs, face))
+        .max(0.1);
+    let mut buf = Buffer::new(fs, Metrics::new(size, lh));
+    let mut b = buf.borrow_with(fs);
     b.set_size(job.wrap.is_finite().then_some(job.wrap.max(1.0)), None);
     let attrs = Attrs::new()
-        .family(Family::Name(job.font.family.name()))
-        .weight(Weight(job.font.family.weight() as u16))
+        .family(Family::Name(face.family))
+        .weight(Weight(face.weight))
+        .style(slant(face))
         .letter_spacing(job.letter_spacing / size);
     b.set_text(&job.text, &attrs, Shaping::Advanced, None);
     b.shape_until_scroll(false);
@@ -390,7 +458,7 @@ mod tests {
         let one = line("Hello", f, Color32::BLACK);
         assert_eq!(one.rows.len(), 1);
         assert!(one.size.x > 30.0 && one.size.x < 50.0, "{}", one.size.x);
-        assert!((one.size.y - 16.0 * NORMAL).abs() < 0.5);
+        assert!((one.size.y - 16.0 * 1.21).abs() < 0.5);
         let two = layout(Job {
             text: "Hello world\nagain".into(),
             font: f,

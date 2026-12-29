@@ -30,6 +30,8 @@ const INHERITED: &[&str] = &[
     "fontSize",
     "fontWeight",
     "fontFamily",
+    "fontStyle",
+    "textDecoration",
     "lineHeight",
     "letterSpacing",
     "textAlign",
@@ -369,6 +371,16 @@ fn build(
         ),
     };
     let mut styles = styles_of(attrs);
+    let own = match tag {
+        "b" | "strong" => Some(("fontWeight", json!(700))),
+        "i" | "em" => Some(("fontStyle", json!("italic"))),
+        "u" => Some(("textDecoration", json!("underline"))),
+        "s" => Some(("textDecoration", json!("line-through"))),
+        _ => None,
+    };
+    if let Some((k, v)) = own {
+        styles.entry(k).or_insert(v);
+    }
     flex_like_a_browser(tag, kids, &mut styles, inherit.get("textAlign"), styles_of);
     let mut node = json!({ "id": "", "component": "Frame" });
     let id = new_id();

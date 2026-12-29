@@ -61,7 +61,7 @@ fn shown_color(c: &str) -> String {
 }
 
 /// An input: a filled 24 px box, a dim prefix (text, or an icon when it's an `icons/…` path), then the value.
-fn field_box(label: &str, value: AnyElement, cx: &Cx) -> Div {
+pub(super) fn field_box(label: &str, value: AnyElement, cx: &Cx) -> Div {
     let dim = gpui_kit::white().opacity(0.4);
     let mut b = h_flex()
         .flex_1()
@@ -84,6 +84,36 @@ fn field_box(label: &str, value: AnyElement, cx: &Cx) -> Div {
         b = b.child(div().text_color(dim).child(label.to_string()));
     }
     b.child(div().flex_1().min_w_0().child(value))
+}
+
+/// A field a popover can open from.
+#[derive(IntoElement)]
+pub(super) struct Pressable(pub AnyElement);
+
+impl Selectable for Pressable {
+    fn selected(self, _: bool) -> Self {
+        self
+    }
+    fn is_selected(&self) -> bool {
+        false
+    }
+}
+
+impl gpui_kit::RenderOnce for Pressable {
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        div().w_full().child(self.0)
+    }
+}
+
+/// A family as CSS, with what to show where it can't be had.
+pub(super) fn family_css(f: &crate::fonts::Family) -> String {
+    let like = match f.kind {
+        "serif" => "serif",
+        "mono" => "monospace",
+        "handwriting" => "cursive",
+        _ => "sans-serif",
+    };
+    format!("'{}', {like}", f.name.replace('\'', ""))
 }
 
 fn prefix(label: impl Into<SharedString>, cx: &Cx) -> Div {
@@ -1566,12 +1596,37 @@ fn typography(
     if let Some(n) = typed {
         ws.set(id, "fontSize", Some(parse_value(&n)), cx);
     }
-    let weight = canvas::weight(s);
+    let tokens = ws.tab().map(|t| canvas::tokens(&t.doc)).unwrap_or_default();
+    let shown = canvas::resolve(s.clone(), &tokens);
+    let list = shown
+        .get("fontFamily")
+        .and_then(|v| v.as_str())
+        .unwrap_or("Inter");
+    let family = crate::fonts::pick(list);
+    let first = list
+        .split(',')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .trim_matches(['"', '\'']);
+    let missing = crate::fonts::family(first)
+        .is_none()
+        .then(|| first.to_string());
+    let font = super::font_menu::font_button(ws, family, missing, cx);
+    let italic = canvas::italic(s);
+    let slanted = |i: bool| family.styles.iter().filter(move |s| s.1 == i);
+    let has_italic = slanted(true).next().is_some();
+    let mut weights: Vec<u32> = slanted(italic && has_italic).map(|s| s.0 as u32).collect();
+    // What's drawn, when the family doesn't have the weight asked for.
+    let weight = Some(canvas::weight(s))
+        .filter(|w| weights.contains(w))
+        .unwrap_or_else(|| crate::fonts::style(family, canvas::weight(s), italic).0 as u32);
+    weights.dedup();
     let i = id.to_string();
     let weight_pick = choice(
         format!("{id}-weight"),
         &weight.to_string(),
-        [400, 500, 600, 700, 900]
+        weights
             .iter()
             .map(|w| (w.to_string(), weight_name(*w).to_string()))
             .collect(),
@@ -1647,7 +1702,66 @@ fn typography(
                 })),
         );
     }
+    let line = s
+        .get("textDecoration")
+        .and_then(|v| v.as_str())
+        .unwrap_or("none")
+        .to_string();
+    let toggle = |name: &'static str, on: bool, key: &'static str, value: Value| {
+        let i = id.to_string();
+        Button::new(SharedString::from(format!("{id}-{name}")))
+            .ghost()
+            .xsmall()
+            .selected(on)
+            .child(
+                gpui_kit::component::Icon::empty()
+                    .path(format!("icons/mk-{name}.svg"))
+                    .size(px(14.)),
+            )
+            .on_click(
+                cx.listener(move |ws, _, _, cx| ws.set(&i, key, (!on).then(|| value.clone()), cx)),
+            )
+    };
+    // A second line would replace the first: CSS lists both in one value.
+    let with = |word: &str| {
+        let other = ["underline", "line-through"]
+            .into_iter()
+            .find(|w| *w != word && line.contains(w));
+        json!(other.map_or(word.to_string(), |o| format!("{word} {o}")))
+    };
+    let on = |word: &str| line.contains(word);
+    let looks = h_flex()
+        .gap_1()
+        .child(
+            toggle("italic", italic, "fontStyle", json!("italic"))
+                .disabled(!has_italic && !italic)
+                .tooltip(if has_italic {
+                    "Italic"
+                } else {
+                    "This font has no italic"
+                }),
+        )
+        .child(
+            toggle(
+                "underline",
+                on("underline"),
+                "textDecoration",
+                with("underline"),
+            )
+            .tooltip("Underline"),
+        )
+        .child(
+            toggle(
+                "strike",
+                on("line-through"),
+                "textDecoration",
+                with("line-through"),
+            )
+            .tooltip("Strikethrough"),
+        );
+    let align = h_flex().justify_between().child(align).child(looks);
     section("Typography", None, cx)
+        .child(font)
         .child(
             h_flex()
                 .gap_2()
@@ -2120,7 +2234,7 @@ fn export_section(ws: &mut Workspace, id: &str, cx: &mut Cx) -> impl IntoElement
                 let (_, ext, scale) = EXPORTS[tab.export_format];
                 let bytes = match ext {
                     "png" => crate::render::screenshot(&tab.doc, &i, scale, f32::INFINITY),
-                    "svg" => crate::render::svg(&tab.doc, &i).map(String::into_bytes),
+                    "svg" => crate::render::svg(&tab.doc, &i, true).map(String::into_bytes),
                     _ => Some(crate::render::html_page(&tab.doc, &i).into_bytes()),
                 };
                 let label = tab.doc["nodes"][i.as_str()]["label"]

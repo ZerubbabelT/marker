@@ -1,6 +1,6 @@
 //! Offscreen rendering without a window or GPU (MCP `get_screenshot`, `get_computed_styles`, exports): the canvas
 //! is laid out and painted exactly as on screen, then rasterized with resvg.
-use crate::draw::{Painter, Shape, esc, paint_attr, shape_svg};
+use crate::draw::{Painter, Shape, Stroke, StrokeKind, esc, paint_attr, shape_svg};
 use crate::geom::{Pos2, Rect, Vec2};
 use crate::text::Align;
 use crate::{
@@ -36,6 +36,10 @@ pub fn bounds(layout: &PageLayout, id: &str) -> Option<Rect> {
 /// PNG of node `id` and its subtree at `scale` (transparent where it paints nothing), or smaller if a side
 /// would be longer than `max` pixels. None if it isn't on a page.
 pub fn screenshot(doc: &Value, id: &str, scale: f32, max: f32) -> Option<Vec<u8>> {
+    crate::fonts::settled(|| screenshot_now(doc, id, scale, max))
+}
+
+fn screenshot_now(doc: &Value, id: &str, scale: f32, max: f32) -> Option<Vec<u8>> {
     let sub = doc::subtree(doc, id);
     let mut layout = layout(doc, id);
     let r = bounds(&layout, id)?;
@@ -87,7 +91,13 @@ fn data_uri(url: &str) -> Option<String> {
 
 /// SVG of node `id` and its subtree: boxes, fills, gradients, images (embedded), borders, shadows,
 /// and text as glyphs at the exact positions the canvas uses.
-pub fn svg(doc: &Value, id: &str) -> Option<String> {
+/// Text becomes shapes where the font may be missing: for a `file` of its own any but Inter, else (the share page,
+/// which loads Google's) only the ones installed here.
+pub fn svg(doc: &Value, id: &str, file: bool) -> Option<String> {
+    crate::fonts::settled(|| svg_now(doc, id, file))
+}
+
+fn svg_now(doc: &Value, id: &str, file: bool) -> Option<String> {
     let sub = doc::subtree(doc, id);
     // Ids unique to this export, so several SVGs can share a page.
     let pre: String = id
@@ -234,13 +244,40 @@ pub fn svg(doc: &Value, id: &str) -> Option<String> {
                         Align::Max => r.right(),
                         Align::Min => r.left(),
                     };
-                    let mut text = Shape::Text {
-                        pos: Pos2::new(x0, r.min.y),
+                    let at = Pos2::new(x0, r.min.y);
+                    let mut shapes: Vec<Shape> = canvas::text_lines(s, &gal)
+                        .into_iter()
+                        .map(|l| Shape::Rect {
+                            rect: l.translate(at.to_vec2()),
+                            radius: 0.0.into(),
+                            fill: gal.color,
+                            stroke: Stroke::NONE,
+                            kind: StrokeKind::Inside,
+                        })
+                        .collect();
+                    shapes.push(Shape::Text {
+                        pos: at,
                         galley: gal,
                         angle: 0.0,
-                    };
-                    canvas::transform_shape(&mut text, &turned);
-                    shape_svg(&text, &pre, &mut g, &mut defs, &mut k, &mut HashMap::new());
+                    });
+                    let mut out = String::new();
+                    for mut shape in shapes {
+                        canvas::transform_shape(&mut shape, &turned);
+                        shape_svg(
+                            &shape,
+                            &pre,
+                            &mut out,
+                            &mut defs,
+                            &mut k,
+                            &mut HashMap::new(),
+                        );
+                    }
+                    let face = canvas::face(s).family;
+                    let here_only = crate::fonts::family(face).is_some_and(|f| f.installed);
+                    if here_only || file && face != "Inter" {
+                        out = crate::draw::outlined(&out).unwrap_or(out);
+                    }
+                    g += &out;
                 }
                 let mut edges = String::new();
                 for (key, out) in [("border", -1.0), ("outline", 1.0)] {
@@ -287,6 +324,20 @@ pub fn svg(doc: &Value, id: &str) -> Option<String> {
     }
 }
 
+/// Google's stylesheet for the fonts under node `id` (or on a whole page), Inter aside.
+pub fn font_css(doc: &Value, id: &str) -> Option<String> {
+    let layout = crate::fonts::settled(|| layout(doc, id));
+    let sub = doc::subtree(doc, id);
+    let faces: Vec<_> = layout
+        .items
+        .iter()
+        .filter(|it| sub.contains(&it.id) && doc["nodes"][&it.id]["textValue"].is_string())
+        .map(|it| canvas::face(&it.styles))
+        .filter(|f| *f != crate::fonts::Face::inter(f.weight))
+        .collect();
+    crate::fonts::google_css(&faces)
+}
+
 /// A standalone HTML page for node `id`: its markup, the theme tokens as CSS variables, images inlined.
 pub fn html_page(doc: &Value, id: &str) -> String {
     let mut body = doc::to_html(doc, id);
@@ -310,9 +361,12 @@ pub fn html_page(doc: &Value, id: &str) -> String {
             format!("--{k}:{v}{};", if px { "px" } else { "" })
         })
         .collect();
+    let fonts = font_css(doc, id).map_or(String::new(), |url| {
+        format!("<link rel=\"stylesheet\" href=\"{}\">\n", esc(&url))
+    });
     let title = esc(doc["nodes"][id]["label"].as_str().unwrap_or("Export"));
     format!(
-        "<!doctype html>\n<html>\n<head>\n<meta charset=\"utf-8\">\n<title>{title}</title>\n<link rel=\"stylesheet\" href=\"https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;900&display=swap\">\n\
+        "<!doctype html>\n<html>\n<head>\n<meta charset=\"utf-8\">\n<title>{title}</title>\n<link rel=\"stylesheet\" href=\"https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;900&display=swap\">\n{fonts}\
          <style>:root{{{vars}}} body{{margin:0;font-family:Inter,sans-serif}} body>div{{position:relative!important;left:0!important;top:0!important}} div{{box-sizing:border-box}}</style>\n</head>\n<body>\n{body}\n</body>\n</html>\n"
     )
 }
@@ -401,7 +455,7 @@ mod tests {
         let mut d = doc::welcome_file("w");
         d["nodes"]["sw-deep"]["styles"]["backgroundImage"] =
             serde_json::json!("linear-gradient(90deg, #000000 0%, #FFFFFF 100%)");
-        let s = svg(&d, "swatch").unwrap();
+        let s = svg(&d, "swatch", false).unwrap();
         assert!(
             s.starts_with(r#"<svg xmlns="http://www.w3.org/2000/svg" width="560""#)
                 && s.ends_with("</svg>"),

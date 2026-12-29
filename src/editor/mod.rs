@@ -88,10 +88,14 @@ pub fn capitalize(s: &str) -> String {
 
 pub fn weight_name(w: u32) -> &'static str {
     match w {
-        0..=450 => "Regular",
+        0..=150 => "Thin",
+        151..=250 => "Extra Light",
+        251..=350 => "Light",
+        351..=450 => "Regular",
         451..=550 => "Medium",
         551..=650 => "Semibold",
-        651..=800 => "Bold",
+        651..=750 => "Bold",
+        751..=850 => "Extra Bold",
         _ => "Black",
     }
 }
