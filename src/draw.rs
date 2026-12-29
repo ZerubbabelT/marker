@@ -447,12 +447,17 @@ pub fn svg_text(pos: Pos2, g: &Galley, color: Color32, extra: &str) -> String {
     let mut out = String::new();
     let mut line = |row: &text::Row, xs: &[String], s: &str| {
         out += &format!(
-            r#"<text x="{}" y="{}" font-family="{}, sans-serif" font-size="{}" font-weight="{}" {} xml:space="preserve"{extra}>{}</text>"#,
+            r#"<text x="{}" y="{}" font-family="'{}', sans-serif" font-size="{}" font-weight="{}"{} {} xml:space="preserve"{extra}>{}</text>"#,
             xs.join(" "),
             n(pos.y + row.baseline),
-            g.font.family.name(),
+            esc(g.font.face.family),
             n(g.font.size),
-            g.font.family.weight(),
+            g.font.face.weight,
+            if g.font.face.italic {
+                r#" font-style="italic""#
+            } else {
+                ""
+            },
             paint_attr("fill", color),
             esc(s)
         );
@@ -680,16 +685,61 @@ pub fn shape_svg(
     }
 }
 
+/// SVG text as the shapes of its letters, so it looks the same without the font.
+pub fn outlined(svg: &str) -> Option<String> {
+    let opt = resvg::usvg::Options {
+        fontdb: text::font_db(!svg.is_ascii()),
+        ..Default::default()
+    };
+    // The size only has to be there; nothing is cut off at it.
+    let doc =
+        format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">{svg}</svg>"#);
+    let tree = resvg::usvg::Tree::from_str(&doc, &opt).ok()?;
+    let out = tree.to_string(&resvg::usvg::WriteOptions {
+        indent: resvg::usvg::Indent::None,
+        ..Default::default()
+    });
+    let inner = out.split_once('>')?.1.rsplit_once("</svg>")?.0;
+    Some(inner.to_string())
+}
+
+/// `text` in the only family of `db`, white, `height` tall and as wide as it is.
+pub fn one_line(
+    text: &str,
+    family: &str,
+    db: resvg::usvg::fontdb::Database,
+    height: u32,
+) -> Option<image::RgbaImage> {
+    let h = height as f32;
+    let svg = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="2000" height="{h}"><text x="2" y="{}" font-family="'{}'" font-size="{}" fill="white">{}</text></svg>"#,
+        n(h * 0.72),
+        esc(family),
+        n(h * 0.62),
+        esc(text)
+    );
+    let opt = resvg::usvg::Options {
+        fontdb: Arc::new(db),
+        ..Default::default()
+    };
+    let tree = resvg::usvg::Tree::from_str(&svg, &opt).ok()?;
+    let wide = tree.root().abs_bounding_box().right().ceil() as u32 + 2;
+    pixels(&tree, [wide.clamp(1, 2000), height])
+}
+
 /// Rasterize shapes into a `size` RGBA image (transparent where nothing is painted).
 pub fn rasterize(shapes: &[(Rect, Shape)], size: [u32; 2]) -> Option<image::RgbaImage> {
     let svg = to_svg(shapes, vec2(size[0] as f32, size[1] as f32));
     let mut opt = resvg::usvg::Options::default();
     // Text beyond ASCII may need a font we don't ship.
-    opt.fontdb = text::font_db(!svg.is_ascii()).clone();
-    let tree = resvg::usvg::Tree::from_str(&svg, &opt).ok()?;
+    opt.fontdb = text::font_db(!svg.is_ascii());
+    pixels(&resvg::usvg::Tree::from_str(&svg, &opt).ok()?, size)
+}
+
+fn pixels(tree: &resvg::usvg::Tree, size: [u32; 2]) -> Option<image::RgbaImage> {
     let mut pix = resvg::tiny_skia::Pixmap::new(size[0], size[1])?;
     resvg::render(
-        &tree,
+        tree,
         resvg::tiny_skia::Transform::identity(),
         &mut pix.as_mut(),
     );

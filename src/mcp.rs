@@ -2,7 +2,7 @@
 //! Tools turn into the same JSON-pointer edits the editor sends, so open tabs update live.
 use crate::canvas::PageLayout;
 use crate::geom::{Pos2, Rect, Vec2};
-use crate::{doc, html, render, server::App};
+use crate::{doc, fonts, html, render, server::App};
 use axum::{
     Json,
     extract::{Path, State},
@@ -304,7 +304,8 @@ pub fn tools() -> Value {
             "Create nodes from HTML with inline styles (one artboard per top-level element when there is no parentId). \
              Lay out with flexbox (display:flex, gap, padding, flexWrap, flexGrow, width:'100%'), not absolute \
              positions, so the design reflows when its frame is resized. A text layer has one style: put words that \
-             look different in elements of their own, side by side in a flex row.",
+             look different in elements of their own, side by side in a flex row. fontFamily can be any Google font \
+             (or one installed here), also italic: pick one that suits the design.",
             json!({ "html": { "type": "string" }, "parentId": { "type": "string" }, "fileName": file_name }),
             &["html", "fileName"]
         ),
@@ -363,6 +364,12 @@ pub fn tools() -> Value {
             &["nodeIds"]
         ),
         tool(
+            "get_font_info",
+            "Whether fonts can be used, by family name: any Google font, or one installed here. Lists each one's weights.",
+            json!({ "familyNames": { "type": "array", "items": { "type": "string" } } }),
+            &["familyNames"]
+        ),
+        tool(
             "get_jsx",
             "React JSX with inline styles for a node subtree.",
             json!({ "nodeId": { "type": "string" } }),
@@ -386,7 +393,18 @@ pub fn call(app: &App, from: u64, name: &str, a: &Value) -> Result<Value, String
             json!([{ "type": "image", "data": render::base64(&png), "mimeType": "image/png" }]),
         );
     }
+    let styling = matches!(name, "create_node" | "write_html" | "update_styles");
+    let missing = |a: &Value| open(app, a).map(|(_, d)| missing_fonts(&d));
+    let before = styling.then(|| missing(a)).transpose()?;
     let mut content = vec![json!({ "type": "text", "text": call_text(app, from, name, a)? })];
+    if let Some(before) = before {
+        for (name, shown) in missing(a)?.difference(&before) {
+            let note = format!(
+                "There's no font called {name}, so that text shows in {shown}. Any Google font works, and the ones installed here: check a name with get_font_info."
+            );
+            content.push(json!({ "type": "text", "text": note }));
+        }
+    }
     if matches!(name, "create_artboard" | "create_node" | "write_html") {
         let (file, d) = open(app, a)?;
         if d["name"] == doc::UNTITLED {
@@ -399,6 +417,21 @@ pub fn call(app: &App, from: u64, name: &str, a: &Value) -> Result<Value, String
         }
     }
     Ok(json!(content))
+}
+
+/// Fonts the file asks for that can't be had, and what's shown instead.
+fn missing_fonts(d: &Value) -> std::collections::BTreeSet<(String, &'static str)> {
+    let tokens = crate::canvas::tokens(d);
+    let nodes = d["nodes"].as_object().into_iter().flatten();
+    nodes
+        .filter_map(|(id, _)| {
+            let s = crate::canvas::resolve(crate::canvas::styles(d, id), &tokens);
+            let list = s.get("fontFamily")?.as_str()?;
+            let first = list.split(',').next()?.trim().trim_matches(['"', '\'']);
+            (fonts::family(first).is_none() && !first.is_empty())
+                .then(|| (first.to_string(), fonts::pick(list).name.as_str()))
+        })
+        .collect()
 }
 
 fn doc_name(name: &str) -> Value {
@@ -468,7 +501,7 @@ fn call_text(app: &App, from: u64, name: &str, a: &Value) -> Result<String, Stri
         let page = render::page_of(d, id);
         let laid_out = layouts.entry(page);
         laid_out
-            .or_insert_with_key(|p| Rc::new(crate::canvas::layout_page(d, p)))
+            .or_insert_with_key(|p| Rc::new(fonts::settled(|| crate::canvas::layout_page(d, p))))
             .clone()
     };
 
@@ -707,6 +740,36 @@ fn call_text(app: &App, from: u64, name: &str, a: &Value) -> Result<String, Stri
             }
             return Ok(Value::Object(out).to_string());
         }
+        "get_font_info" => {
+            let names = a["familyNames"]
+                .as_array()
+                .ok_or("familyNames must be an array")?;
+            let line = |name: &str| {
+                let Some(f) = fonts::family(name) else {
+                    return format!("{name}: no such font");
+                };
+                let weights = |italic: bool| {
+                    let of = f.styles.iter().filter(|s| s.1 == italic);
+                    of.map(|s| s.0.to_string()).collect::<Vec<_>>().join(" ")
+                };
+                let from = if f.installed {
+                    "installed"
+                } else {
+                    "Google Fonts"
+                };
+                let slanted = match weights(true) {
+                    w if w.is_empty() => "none".to_string(),
+                    w => w,
+                };
+                format!(
+                    "{}: {from}. Weights: {}. Italic: {slanted}.",
+                    f.name,
+                    weights(false)
+                )
+            };
+            let lines: Vec<String> = names.iter().filter_map(|n| n.as_str()).map(line).collect();
+            return Ok(lines.join("\n"));
+        }
         "get_jsx" => return Ok(doc::to_jsx(&d, &node("nodeId")?, 0)),
         _ => return Err(format!("Unknown tool {name}")),
     };
@@ -754,7 +817,7 @@ fn place_artboards(d: &Value, page: &str, edits: &mut [Value], new: &[(String, O
     for e in edits.iter() {
         doc::apply_edit(&mut after, e);
     }
-    let layout = crate::canvas::layout_page(&after, page);
+    let layout = fonts::settled(|| crate::canvas::layout_page(&after, page));
     let mut taken: Vec<Rect> = doc::children(d, page)
         .iter()
         .filter_map(|c| layout.rect(c))

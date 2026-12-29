@@ -1,0 +1,1940 @@
+Google Sans	sans	400 400i 500 500i 600 600i 700 700i
+Roboto	sans	100 100i 200 200i 300 300i 400 400i 500 500i 600 600i 700 700i 800 800i 900 900i
+Inter	sans	100 100i 200 200i 300 300i 400 400i 500 500i 600 600i 700 700i 800 800i 900 900i
+Open Sans	sans	300 300i 400 400i 500 500i 600 600i 700 700i 800 800i
+Poppins	sans	100 100i 200 200i 300 300i 400 400i 500 500i 600 600i 700 700i 800 800i 900 900i
+Lato	sans	100 100i 300 300i 400 400i 700 700i 900 900i
+Montserrat	sans	100 100i 200 200i 300 300i 400 400i 500 500i 600 600i 700 700i 800 800i 900 900i
+Noto Sans JP	sans	100 200 300 400 500 600 700 800 900
+Roboto Condensed	sans	100 100i 200 200i 300 300i 400 400i 500 500i 600 600i 700 700i 800 800i 900 900i
+Arimo	sans	400 400i 500 500i 600 600i 700 700i
+Raleway	sans	100 100i 200 200i 300 300i 400 400i 500 500i 600 600i 700 700i 800 800i 900 900i
+Nunito Sans	sans	200 200i 300 300i 400 400i 500 500i 600 600i 700 700i 800 800i 900 900i 1000 1000i
+Oswald	sans	200 300 400 500 600 700
+Noto Sans	sans	100 100i 200 200i 300 300i 400 400i 500 500i 600 600i 700 700i 800 800i 900 900i
+Figtree	sans	300 300i 400 400i 500 500i 600 600i 700 700i 800 800i 900 900i
+Outfit	sans	100 200 300 400 500 600 700 800 900
+Playfair Display	serif	400 400i 500 500i 600 600i 700 700i 800 800i 900 900i
+Nunito	sans	200 200i 300 300i 400 400i 500 500i 600 600i 700 700i 800 800i 900 900i 1000 1000i
+Rubik	sans	300 300i 400 400i 500 500i 600 600i 700 700i 800 800i 900 900i
+Lora	serif	400 400i 500 500i 600 600i 700 700i
+Roboto Mono	mono	100 100i 200 200i 300 300i 400 400i 500 500i 600 600i 700 700i
+DM Sans	sans	100 100i 200 200i 300 300i 400 400i 500 500i 600 600i 700 700i 800 800i 900 900i 1000 1000i
+IBM Plex Sans	sans	100 100i 200 200i 300 300i 400 400i 500 500i 600 600i 700 700i
+Manrope	sans	200 300 400 500 600 700 800
+Barlow	sans	100 100i 200 200i 300 300i 400 400i 500 500i 600 600i 700 700i 800 800i 900 900i
+Bebas Neue	sans	400
+Archivo Black	sans	400
+Noto Sans KR	sans	100 200 300 400 500 600 700 800 900
+JetBrains Mono	mono	100 100i 200 200i 300 300i 400 400i 500 500i 600 600i 700 700i 800 800i
+Jost	sans	100 100i 200 200i 300 300i 400 400i 500 500i 600 600i 700 700i 800 800i 900 900i
+Merriweather	serif	300 300i 400 400i 500 500i 600 600i 700 700i 800 800i 900 900i
+Share Tech	sans	400
+Smooch Sans	sans	100 200 300 400 500 600 700 800 900
+IBM Plex Mono	mono	100 100i 200 200i 300 300i 400 400i 500 500i 600 600i 700 700i
+Inter Tight	sans	100 100i 200 200i 300 300i 400 400i 500 500i 600 600i 700 700i 800 800i 900 900i
+Ubuntu	sans	300 300i 400 400i 500 500i 700 700i
+Bricolage Grotesque	sans	200 300 400 500 600 700 800
+Quicksand	sans	300 400 500 600 700
+Roboto Slab	serif	100 200 300 400 500 600 700 800 900
+Kanit	sans	100 100i 200 200i 300 300i 400 400i 500 500i 600 600i 700 700i 800 800i 900 900i
+Plus Jakarta Sans	sans	200 200i 300 300i 400 400i 500 500i 600 600i 700 700i 800 800i
+Titillium Web	sans	200 200i 300 300i 400 400i 600 600i 700 700i 900
+Archivo	sans	100 100i 200 200i 300 300i 400 400i 500 500i 600 600i 700 700i 800 800i 900 900i
+Lobster Two	display	400 400i 700 700i
+Schibsted Grotesk	sans	400 400i 500 500i 600 600i 700 700i 800 800i 900 900i
+Space Grotesk	sans	300 400 500 600 700
+Changa One	display	400 400i
+Fjalla One	sans	400
+Work Sans	sans	100 100i 200 200i 300 300i 400 400i 500 500i 600 600i 700 700i 800 800i 900 900i
+Fraunces	serif	100 100i 200 200i 300 300i 400 400i 500 500i 600 600i 700 700i 800 800i 900 900i
+Libre Baskerville	serif	400 400i 500 500i 600 600i 700 700i
+Google Sans Flex	sans	1 100 200 300 400 500 600 700 800 900 1000
+Roboto Flex	sans	100 200 300 400 500 600 700 800 900 1000
+Dancing Script	handwriting	400 500 600 700
+Inconsolata	mono	200 300 400 500 600 700 800 900
+Libre Franklin	sans	100 100i 200 200i 300 300i 400 400i 500 500i 600 600i 700 700i 800 800i 900 900i
+PT Serif	serif	400 400i 700 700i
+Anton	sans	400
+Caveat	handwriting	400 500 600 700
+Mulish	sans	200 200i 300 300i 400 400i 500 500i 600 600i 700 700i 800 800i 900 900i 1000 1000i
+Hind Siliguri	sans	300 400 500 600 700
+Karla	sans	200 200i 300 300i 400 400i 500 500i 600 600i 700 700i 800 800i
+Noto Sans TC	sans	100 200 300 400 500 600 700 800 900
+Source Sans 3	sans	200 200i 300 300i 400 400i 500 500i 600 600i 700 700i 800 800i 900 900i
+Josefin Sans	sans	100 100i 200 200i 300 300i 400 400i 500 500i 600 600i 700 700i
+PT Sans	sans	400 400i 700 700i
+Noto Sans SC	sans	100 200 300 400 500 600 700 800 900
+Source Serif 4	serif	200 200i 300 300i 400 400i 500 500i 600 600i 700 700i 800 800i 900 900i
+Barlow Condensed	sans	100 100i 200 200i 300 300i 400 400i 500 500i 600 600i 700 700i 800 800i 900 900i
+EB Garamond	serif	400 400i 500 500i 600 600i 700 700i 800 800i
+Geist	sans	100 100i 200 200i 300 300i 400 400i 500 500i 600 600i 700 700i 800 800i 900 900i
+Mukta	sans	200 300 400 500 600 700 800
+Black Ops One	display	400
+Prompt	sans	100 100i 200 200i 300 300i 400 400i 500 500i 600 600i 700 700i 800 800i 900 900i
+Source Code Pro	mono	200 200i 300 300i 400 400i 500 500i 600 600i 700 700i 800 800i 900 900i
+Nanum Gothic	sans	400 700 800
+Noto Serif	serif	100 100i 200 200i 300 300i 400 400i 500 500i 600 600i 700 700i 800 800i 900 900i
+Saira	sans	100 100i 200 200i 300 300i 400 400i 500 500i 600 600i 700 700i 800 800i 900 900i
+Fredoka	sans	300 400 500 600 700
+Noto Sans Khmer	sans	100 200 300 400 500 600 700 800 900
+Cormorant Garamond	serif	300 300i 400 400i 500 500i 600 600i 700 700i
+Rajdhani	sans	300 400 500 600 700
+Sora	sans	100 200 300 400 500 600 700 800
+Barlow Semi Condensed	sans	100 100i 200 200i 300 300i 400 400i 500 500i 600 600i 700 700i 800 800i 900 900i
+Fira Sans	sans	100 100i 200 200i 300 300i 400 400i 500 500i 600 600i 700 700i 800 800i 900 900i
+Pacifico	handwriting	400
+Ramabhadra	sans	400
+Anek Telugu	sans	100 200 300 400 500 600 700 800
+Be Vietnam Pro	sans	100 100i 200 200i 300 300i 400 400i 500 500i 600 600i 700 700i 800 800i 900 900i
+Heebo	sans	100 200 300 400 500 600 700 800 900
+Teko	sans	300 400 500 600 700
+Epilogue	sans	100 100i 200 200i 300 300i 400 400i 500 500i 600 600i 700 700i 800 800i 900 900i
+M PLUS 1p	sans	100 300 400 500 700 800 900
+Marcellus	serif	400
+Abel	sans	400
+DM Serif Display	serif	400 400i
+Lexend Deca	sans	100 200 300 400 500 600 700 800 900
+Urbanist	sans	100 100i 200 200i 300 300i 400 400i 500 500i 600 600i 700 700i 800 800i 900 900i
+Gravitas One	display	400
+Spectral	serif	200 200i 300 300i 400 400i 500 500i 600 600i 700 700i 800 800i
+Cairo	sans	200 300 400 500 600 700 800 900 1000
+Geist Mono	mono	100 100i 200 200i 300 300i 400 400i 500 500i 600 600i 700 700i 800 800i 900 900i
+Play	sans	400 700
+M PLUS Rounded 1c	sans	100 300 400 500 700 800 900
+Saira Condensed	sans	100 200 300 400 500 600 700 800 900
+Bungee	display	400
+Kalam	handwriting	300 400 700
+Atkinson Hyperlegible	sans	400 400i 700 700i
+Comfortaa	display	300 400 500 600 700
+Lexend	sans	100 200 300 400 500 600 700 800 900
+Noto Serif JP	serif	200 300 400 500 600 700 800 900
+Assistant	sans	200 300 400 500 600 700 800
+Sarabun	sans	100 100i 200 200i 300 300i 400 400i 500 500i 600 600i 700 700i 800 800i
+Nanum Gothic Coding	handwriting	400 700
+Hanken Grotesk	sans	100 100i 200 200i 300 300i 400 400i 500 500i 600 600i 700 700i 800 800i 900 900i
+Literata	serif	200 200i 300 300i 400 400i 500 500i 600 600i 700 700i 800 800i 900 900i
+Instrument Sans	sans	400 400i 500 500i 600 600i 700 700i
+Instrument Serif	serif	400 400i
+Luckiest Guy	display	400
+Noto Serif TC	serif	200 300 400 500 600 700 800 900
+Alexandria	sans	100 200 300 400 500 600 700 800 900
+Satisfy	handwriting	400
+Fira Sans Condensed	sans	100 100i 200 200i 300 300i 400 400i 500 500i 600 600i 700 700i 800 800i 900 900i
+Hind	sans	300 400 500 600 700
+Alfa Slab One	display	400
+Cormorant	serif	300 300i 400 400i 500 500i 600 600i 700 700i
+Golos Text	sans	400 500 600 700 800 900
+Oxygen	sans	300 400 700
+Merriweather Sans	sans	300 300i 400 400i 500 500i 600 600i 700 700i 800 800i
+Public Sans	sans	100 100i 200 200i 300 300i 400 400i 500 500i 600 600i 700 700i 800 800i 900 900i
+Roboto Serif	serif	100 100i 200 200i 300 300i 400 400i 500 500i 600 600i 700 700i 800 800i 900 900i
+Chakra Petch	sans	300 300i 400 400i 500 500i 600 600i 700 700i
+Comic Neue	handwriting	300 300i 400 400i 700 700i
+Noto Sans Mono	sans	100 200 300 400 500 600 700 800 900
+Orbitron	sans	400 500 600 700 800 900
+Rethink Sans	sans	400 400i 500 500i 600 600i 700 700i 800 800i
+Zen Kaku Gothic New	sans	300 400 500 700 900
+Baskervville	serif	400 400i 500 500i 600 600i 700 700i
+Crimson Text	serif	400 400i 600 600i 700 700i
+Zeyada	handwriting	400
+Crimson Pro	serif	200 200i 300 300i 400 400i 500 500i 600 600i 700 700i 800 800i 900 900i
+Lobster	display	400
+Catamaran	sans	100 200 300 400 500 600 700 800 900
+Dosis	sans	200 300 400 500 600 700 800
+Onest	sans	100 200 300 400 500 600 700 800 900
+Rowdies	display	300 400 700
+Cinzel	serif	400 500 600 700 800 900
+STIX Two Text	serif	400 400i 500 500i 600 600i 700 700i
+Unbounded	sans	200 300 400 500 600 700 800 900
+Arvo	serif	400 400i 700 700i
+Bitter	serif	100 100i 200 200i 300 300i 400 400i 500 500i 600 600i 700 700i 800 800i 900 900i
+Hammersmith One	sans	400
+Chivo	sans	100 100i 200 200i 300 300i 400 400i 500 500i 600 600i 700 700i 800 800i 900 900i
+Newsreader	serif	200 200i 300 300i 400 400i 500 500i 600 600i 700 700i 800 800i
+Space Mono	mono	400 400i 700 700i
+Tajawal	sans	200 300 400 500 700 800 900
+Great Vibes	handwriting	400
+Signika	sans	300 400 500 600 700
+Tenor Sans	sans	400
+Khand	sans	300 400 500 600 700
+Maven Pro	sans	400 500 600 700 800 900
+Red Hat Display	sans	300 300i 400 400i 500 500i 600 600i 700 700i 800 800i 900 900i
+Commissioner	sans	100 200 300 400 500 600 700 800 900
+Noto Sans Tamil	sans	100 200 300 400 500 600 700 800 900
+News Cycle	sans	400 700
+Gabarito	display	400 500 600 700 800 900
+Noto Serif SC	serif	200 300 400 500 600 700 800 900
+Archivo Narrow	sans	400 400i 500 500i 600 600i 700 700i
+Noto Sans Arabic	sans	100 200 300 400 500 600 700 800 900
+Courgette	handwriting	400
+Questrial	sans	400
+Righteous	display	400
+Noto Serif KR	serif	200 300 400 500 600 700 800 900
+Oxanium	display	200 300 400 500 600 700 800
+Noto Sans Devanagari	sans	100 200 300 400 500 600 700 800 900
+PT Sans Narrow	sans	400 700
+Rubik Mono One	sans	400
+Philosopher	sans	400 400i 700 700i
+Cabin	sans	400 400i 500 500i 600 600i 700 700i
+Faustina	serif	300 300i 400 400i 500 500i 600 600i 700 700i 800 800i
+Sanchez	serif	400 400i
+Amiri	serif	400 400i 700 700i
+VT323	mono	400
+Bodoni Moda	serif	400 400i 500 500i 600 600i 700 700i 800 800i 900 900i
+Nanum Pen Script	handwriting	400
+Syne	sans	400 500 600 700 800
+Advent Pro	sans	100 100i 200 200i 300 300i 400 400i 500 500i 600 600i 700 700i 800 800i 900 900i
+IBM Plex Serif	serif	100 100i 200 200i 300 300i 400 400i 500 500i 600 600i 700 700i
+Changa	sans	200 300 400 500 600 700 800
+Overpass	sans	100 100i 200 200i 300 300i 400 400i 500 500i 600 600i 700 700i 800 800i 900 900i
+DM Mono	mono	300 300i 400 400i 500 500i
+Gilda Display	serif	400
+Permanent Marker	handwriting	400
+Host Grotesk	sans	300 300i 400 400i 500 500i 600 600i 700 700i 800 800i
+Noto Sans Thai	sans	100 200 300 400 500 600 700 800 900
+Shippori Mincho	serif	400 500 600 700 800
+Noticia Text	serif	400 400i 700 700i
+Press Start 2P	display	400
+IBM Plex Sans Arabic	sans	100 200 300 400 500 600 700
+Indie Flower	handwriting	400
+Sofia Sans Condensed	sans	1 1i 100 100i 200 200i 300 300i 400 400i 500 500i 600 600i 700 700i 800 800i 900 900i 1000 1000i
+Angkor	display	400
+Alata	sans	400
+Atkinson Hyperlegible Next	sans	200 200i 300 300i 400 400i 500 500i 600 600i 700 700i 800 800i
+Baloo 2	display	400 500 600 700 800
+Quantico	sans	400 400i 700 700i
+Albert Sans	sans	100 100i 200 200i 300 300i 400 400i 500 500i 600 600i 700 700i 800 800i 900 900i
+Homemade Apple	handwriting	400
+LINE Seed JP	sans	100 400 700 800
+Tangerine	handwriting	400 700
+Metal Mania	display	400
+Noto Kufi Arabic	sans	100 200 300 400 500 600 700 800 900
+Exo 2	sans	100 100i 200 200i 300 300i 400 400i 500 500i 600 600i 700 700i 800 800i 900 900i
+Gruppo	sans	400
+Lilita One	display	400
+Readex Pro	sans	200 300 400 500 600 700
+Courier Prime	mono	400 400i 700 700i
+Istok Web	sans	400 400i 700 700i
+Asap	sans	100 100i 200 200i 300 300i 400 400i 500 500i 600 600i 700 700i 800 800i 900 900i
+Noto Nastaliq Urdu	serif	400 500 600 700
+Rammetto One	display	400
+Almarai	sans	300 400 700 800
+Encode Sans Condensed	sans	100 200 300 400 500 600 700 800 900
+Fira Sans Extra Condensed	sans	100 100i 200 200i 300 300i 400 400i 500 500i 600 600i 700 700i 800 800i 900 900i
+Architects Daughter	handwriting	400
+Frank Ruhl Libre	serif	300 400 500 600 700 800 900
+Martel	serif	200 300 400 600 700 800 900
+Vollkorn	serif	400 400i 500 500i 600 600i 700 700i 800 800i 900 900i
+Noto Sans Telugu	sans	100 200 300 400 500 600 700 800 900
+Geologica	sans	100 200 300 400 500 600 700 800 900
+Gloock	serif	400
+Noto Sans HK	sans	100 200 300 400 500 600 700 800 900
+Red Hat Text	sans	300 300i 400 400i 500 500i 600 600i 700 700i
+Abril Fatface	display	400
+Funnel Sans	sans	300 300i 400 400i 500 500i 600 600i 700 700i 800 800i
+Patrick Hand	handwriting	400
+Do Hyeon	sans	400
+Exo	sans	100 100i 200 200i 300 300i 400 400i 500 500i 600 600i 700 700i 800 800i 900 900i
+Bangers	display	400
+Noto Serif Bengali	serif	100 200 300 400 500 600 700 800 900
+Anek Bangla	sans	100 200 300 400 500 600 700 800
+Noto Sans Myanmar	sans	100 200 300 400 500 600 700 800 900
+Alegreya	serif	400 400i 500 500i 600 600i 700 700i 800 800i 900 900i
+Libre Bodoni	serif	400 400i 500 500i 600 600i 700 700i
+Zilla Slab	serif	300 300i 400 400i 500 500i 600 600i 700 700i
+Concert One	display	400
+Monda	sans	400 500 600 700
+Noto Sans Display	sans	100 100i 200 200i 300 300i 400 400i 500 500i 600 600i 700 700i 800 800i 900 900i
+Cookie	handwriting	400
+Lexend Giga	sans	100 200 300 400 500 600 700 800 900
+Nanum Myeongjo	serif	400 700 800
+ABeeZee	sans	400 400i
+Funnel Display	display	300 400 500 600 700 800
+Viga	sans	400
+Noto Sans Symbols	sans	100 200 300 400 500 600 700 800 900
+Cormorant Infant	serif	300 300i 400 400i 500 500i 600 600i 700 700i
+El Messiri	sans	400 500 600 700
+Vidaloka	serif	400
+Amatic SC	handwriting	400 700
+Anuphan	sans	100 200 300 400 500 600 700
+Russo One	sans	400
+Rye	display	400
+Sorts Mill Goudy	serif	400 400i
+IBM Plex Sans Condensed	sans	100 100i 200 200i 300 300i 400 400i 500 500i 600 600i 700 700i
+Silkscreen	display	400 700
+Varela Round	sans	400
+BIZ UDPGothic	sans	400 700
+Noto Naskh Arabic	serif	400 500 600 700
+Young Serif	serif	400
+GFS Didot	serif	400
+Saira Semi Condensed	sans	100 200 300 400 500 600 700 800 900
+Zen Old Mincho	serif	400 500 600 700 900
+Mr Dafoe	handwriting	400
+Yanone Kaffeesatz	sans	200 300 400 500 600 700
+Besley	serif	400 400i 500 500i 600 600i 700 700i 800 800i 900 900i
+Dela Gothic One	display	400
+Yantramanav	sans	100 300 400 500 700 900
+Gochi Hand	handwriting	400
+Volkhov	serif	400 400i 700 700i
+Aleo	serif	100 100i 200 200i 300 300i 400 400i 500 500i 600 600i 700 700i 800 800i 900 900i
+Familjen Grotesk	sans	400 400i 500 500i 600 600i 700 700i
+IBM Plex Sans JP	sans	100 200 300 400 500 600 700
+Libre Caslon Display	serif	400
+Noto Sans Hebrew	sans	100 200 300 400 500 600 700 800 900
+Pathway Gothic One	sans	400
+Slabo 27px	serif	400
+Montserrat Alternates	sans	100 100i 200 200i 300 300i 400 400i 500 500i 600 600i 700 700i 800 800i 900 900i
+Kumbh Sans	sans	100 200 300 400 500 600 700 800 900
+Khula	sans	300 400 600 700 800
+Sacramento	handwriting	400
+Antonio	sans	100 200 300 400 500 600 700
+Bevan	serif	400 400i
+Hind Madurai	sans	300 400 500 600 700
+Shadows Into Light	handwriting	400
+DM Serif Text	serif	400 400i
+IBM Plex Sans Thai	sans	100 200 300 400 500 600 700
+Noto Sans Georgian	sans	100 200 300 400 500 600 700 800 900
+Alice	serif	400
+Lexend Zetta	sans	100 200 300 400 500 600 700 800 900
+Martian Mono	mono	100 200 300 400 500 600 700 800
+Sofia Sans	sans	1 1i 100 100i 200 200i 300 300i 400 400i 500 500i 600 600i 700 700i 800 800i 900 900i 1000 1000i
+Annie Use Your Telescope	handwriting	400
+Lemonada	display	300 400 500 600 700
+Black Han Sans	sans	400
+Grenze Gotisch	display	100 200 300 400 500 600 700 800 900
+Biryani	sans	200 300 400 600 700 800 900
+Carter One	display	400
+Nothing You Could Do	handwriting	400
+Cuprum	sans	400 400i 500 500i 600 600i 700 700i
+Handlee	handwriting	400
+League Spartan	sans	100 200 300 400 500 600 700 800 900
+Domine	serif	400 500 600 700
+Pirata One	display	400
+Noto Sans Gujarati	sans	100 200 300 400 500 600 700 800 900
+Aclonica	sans	400
+Google Sans Code	mono	300 300i 400 400i 500 500i 600 600i 700 700i 800 800i
+Oleo Script	display	400 700
+Zen Maru Gothic	sans	300 400 500 700 900
+Potta One	display	400
+Libre Caslon Text	serif	400 400i 700
+Sriracha	handwriting	400
+Antic Slab	serif	400
+Blinker	sans	100 200 300 400 600 700 800 900
+M PLUS 2	sans	100 200 300 400 500 600 700 800 900
+Prata	serif	400
+Francois One	sans	400
+Jersey 25	display	400
+Yellowtail	handwriting	400
+Fira Code	mono	300 400 500 600 700
+Geo	sans	400 400i
+Josefin Slab	serif	100 100i 200 200i 300 300i 400 400i 500 500i 600 600i 700 700i
+Mona Sans	sans	200 200i 300 300i 400 400i 500 500i 600 600i 700 700i 800 800i 900 900i
+Cabin Condensed	sans	400 500 600 700
+Italianno	handwriting	400
+Corinthia	handwriting	400 700
+Taviraj	serif	100 100i 200 200i 300 300i 400 400i 500 500i 600 600i 700 700i 800 800i 900 900i
+Sofia	handwriting	400
+Krona One	sans	400
+Petrona	serif	100 100i 200 200i 300 300i 400 400i 500 500i 600 600i 700 700i 800 800i 900 900i
+PT Mono	mono	400
+Rozha One	serif	400
+Special Elite	display	400
+Basic	sans	400
+Sen	sans	400 500 600 700 800
+Alegreya Sans	sans	100 100i 300 300i 400 400i 500 500i 700 700i 800 800i 900 900i
+Cardo	serif	400 400i 700
+Mada	sans	200 300 400 500 600 700 800 900
+Playball	display	400
+UnifrakturMaguntia	display	400
+Bowlby One SC	display	400
+Chivo Mono	mono	100 100i 200 200i 300 300i 400 400i 500 500i 600 600i 700 700i 800 800i 900 900i
+PT Sans Caption	sans	400 700
+Acme	sans	400
+Darker Grotesque	sans	300 400 500 600 700 800 900
+Akshar	sans	300 400 500 600 700
+Gloria Hallelujah	handwriting	400
+Old Standard TT	serif	400 400i 700
+Pinyon Script	handwriting	400
+Bree Serif	serif	400
+Rufina	serif	400 700
+Kaushan Script	handwriting	400
+Pridi	serif	200 300 400 500 600 700
+Sofia Sans Extra Condensed	sans	1 1i 100 100i 200 200i 300 300i 400 400i 500 500i 600 600i 700 700i 800 800i 900 900i 1000 1000i
+Neuton	serif	200 300 400 400i 700 800
+Noto Serif Devanagari	serif	100 200 300 400 500 600 700 800 900
+Creepster	display	400
+Pontano Sans	sans	300 400 500 600 700
+Cinzel Decorative	display	400 700 900
+Alex Brush	handwriting	400
+Sofia Sans Semi Condensed	sans	1 1i 100 100i 200 200i 300 300i 400 400i 500 500i 600 600i 700 700i 800 800i 900 900i 1000 1000i
+Quattrocento Sans	sans	400 400i 700 700i
+Trirong	serif	100 100i 200 200i 300 300i 400 400i 500 500i 600 600i 700 700i 800 800i 900 900i
+Fugaz One	display	400
+Lexend Exa	sans	100 200 300 400 500 600 700 800 900
+Signika Negative	sans	300 400 500 600 700
+Poiret One	display	400
+Yatra One	display	400
+Bentham	serif	400
+Lalezar	sans	400
+Arapey	serif	400 400i
+Covered By Your Grace	handwriting	400
+Crete Round	serif	400 400i
+Red Hat Mono	mono	300 300i 400 400i 500 500i 600 600i 700 700i
+Petit Formal Script	handwriting	400
+Anybody	display	100 100i 200 200i 300 300i 400 400i 500 500i 600 600i 700 700i 800 800i 900 900i
+Audiowide	display	400
+Playfair	serif	300 300i 400 400i 500 500i 600 600i 700 700i 800 800i 900 900i
+Cantarell	sans	400 400i 700 700i
+Faster One	display	400
+Staatliches	display	400
+Aboreto	display	400
+Graduate	serif	400
+Actor	sans	400
+Science Gothic	sans	100 200 300 400 500 600 700 800 900
+Noto Sans Malayalam	sans	100 200 300 400 500 600 700 800 900
+Patua One	display	400
+Shantell Sans	display	300 300i 400 400i 500 500i 600 600i 700 700i 800 800i
+Vazirmatn	sans	100 200 300 400 500 600 700 800 900
+Nanum Brush Script	handwriting	400
+Reenie Beanie	handwriting	400
+Sawarabi Mincho	serif	400
+Baloo Bhai 2	display	400 500 600 700 800
+Chelsea Market	display	400
+Days One	sans	400
+Belleza	sans	400
+Share	sans	400 400i 700 700i
+Hind Guntur	sans	300 400 500 600 700
+Arsenal	sans	400 400i 700 700i
+K2D	sans	100 100i 200 200i 300 300i 400 400i 500 500i 600 600i 700 700i 800 800i
+Anek Devanagari	sans	100 200 300 400 500 600 700 800
+Azeret Mono	mono	100 100i 200 200i 300 300i 400 400i 500 500i 600 600i 700 700i 800 800i 900 900i
+Racing Sans One	display	400
+Sedgwick Ave Display	handwriting	400
+Jua	sans	400
+Special Gothic	sans	400 500 600 700
+Averia Serif Libre	display	300 300i 400 400i 700 700i
+Bona Nova SC	serif	400 400i 700
+Asap Condensed	sans	200 200i 300 300i 400 400i 500 500i 600 600i 700 700i 800 800i 900 900i
+Noto Sans Lao	sans	100 200 300 400 500 600 700 800 900
+Averia Libre	display	300 300i 400 400i 700 700i
+PT Serif Caption	serif	400 400i
+Radio Canada Big	sans	400 400i 500 500i 600 600i 700 700i
+Noto Sans Bengali	sans	100 200 300 400 500 600 700 800 900
+Passion One	display	400 700 900
+Poller One	display	400
+Libre Barcode 39	display	400
+Parisienne	handwriting	400
+Tilt Warp	display	400
+Ysabeau Office	sans	1 1i 100 100i 200 200i 300 300i 400 400i 500 500i 600 600i 700 700i 800 800i 900 900i 1000 1000i
+Alef	sans	400 700
+Bai Jamjuree	sans	200 200i 300 300i 400 400i 500 500i 600 600i 700 700i
+Encode Sans	sans	100 200 300 400 500 600 700 800 900
+Cantata One	serif	400
+BIZ UDPMincho	serif	400 700
+Unna	serif	400 400i 700 700i
+Fjord One	serif	400
+Hina Mincho	serif	400
+Sawarabi Gothic	sans	400
+Wix Madefor Display	sans	400 500 600 700 800
+Boogaloo	display	400
+Gothic A1	sans	100 200 300 400 500 600 700 800 900
+Playfair Display SC	serif	400 400i 700 700i 900 900i
+Zain	sans	200 300 300i 400 400i 700 800 900
+Hepta Slab	serif	1 100 200 300 400 500 600 700 800 900
+Ruda	sans	400 500 600 700 800 900
+Caveat Brush	handwriting	400
+RocknRoll One	sans	400
+Tinos	serif	400 400i 700 700i
+Judson	serif	400 400i 700
+Ms Madi	handwriting	400
+Allura	handwriting	400
+Alumni Sans	sans	100 100i 200 200i 300 300i 400 400i 500 500i 600 600i 700 700i 800 800i 900 900i
+Barriecito	display	400
+Ibarra Real Nova	serif	400 400i 500 500i 600 600i 700 700i
+Quattrocento	serif	400 700
+Monsieur La Doulaise	handwriting	400
+Ultra	serif	400
+Pragati Narrow	sans	400 700
+Rosario	sans	300 300i 400 400i 500 500i 600 600i 700 700i
+Bitcount Grid Double	display	100 200 300 400 500 600 700 800 900
+Baloo Thambi 2	display	400 500 600 700 800
+Shippori Mincho B1	serif	400 500 600 700 800
+Anton SC	sans	400
+Kosugi	sans	400
+Lexend Peta	sans	100 200 300 400 500 600 700 800 900
+Radio Canada	sans	300 300i 400 400i 500 500i 600 600i 700 700i
+Georama	sans	100 100i 200 200i 300 300i 400 400i 500 500i 600 600i 700 700i 800 800i 900 900i
+Shippori Antique	sans	400
+Ruslan Display	display	400
+Shadows Into Light Two	handwriting	400
+Abhaya Libre	serif	400 500 600 700 800
+Scheherazade New	serif	400 500 600 700
+Tiro Devanagari Hindi	serif	400 400i
+Carlito	sans	400 400i 700 700i
+Irish Grover	display	400
+Share Tech Mono	mono	400
+Cousine	mono	400 400i 700 700i
+Forum	display	400
+Zalando Sans SemiExpanded	sans	200 200i 300 300i 400 400i 500 500i 600 600i 700 700i 800 800i 900 900i
+Bayon	sans	400
+Fondamento	handwriting	400 400i
+Zen Kaku Gothic Antique	sans	300 400 500 700 900
+Oxygen Mono	mono	400
+Wix Madefor Text	sans	400 400i 500 500i 600 600i 700 700i 800 800i
+Klee One	handwriting	400 600
+Kristi	handwriting	400
+Enriqueta	serif	400 500 600 700
+Noto Sans Sinhala	sans	100 200 300 400 500 600 700 800 900
+Rampart One	display	400
+Rubik Doodle Shadow	display	400
+Allerta	sans	400
+Amaranth	sans	400 400i 700 700i
+Londrina Solid	display	100 300 400 900
+Michroma	sans	400
+Noto Sans Symbols 2	sans	400
+Shrikhand	display	400
+Eater	display	400
+Yesteryear	handwriting	400
+Brygada 1918	serif	400 400i 500 500i 600 600i 700 700i
+Nobile	sans	400 400i 500 500i 700 700i
+Chewy	display	400
+Didact Gothic	sans	400
+Rancho	handwriting	400
+Calligraffitti	handwriting	400
+Carrois Gothic	sans	400
+Pangolin	handwriting	400
+Rokkitt	serif	100 100i 200 200i 300 300i 400 400i 500 500i 600 600i 700 700i 800 800i 900 900i
+Noto Serif Display	serif	100 100i 200 200i 300 300i 400 400i 500 500i 600 600i 700 700i 800 800i 900 900i
+Recursive	sans	300 400 500 600 700 800 900 1000
+M PLUS 1	sans	100 200 300 400 500 600 700 800 900
+Syne Mono	mono	400
+Cutive Mono	mono	400
+Piazzolla	serif	100 100i 200 200i 300 300i 400 400i 500 500i 600 600i 700 700i 800 800i 900 900i
+Yeseva One	display	400
+Hind Vadodara	sans	300 400 500 600 700
+Meow Script	handwriting	400
+Unica One	display	400
+Charis SIL	serif	400 400i 700 700i
+Itim	handwriting	400
+Paytone One	sans	400
+Monomaniac One	sans	400
+Fanwood Text	serif	400 400i
+Gowun Batang	serif	400 700
+Jura	sans	300 400 500 600 700
+Ubuntu Condensed	sans	400
+Belanosima	sans	400 600 700
+Croissant One	display	400
+Pixelify Sans	display	400 500 600 700
+Allerta Stencil	sans	400
+Dongle	sans	300 400 700
+Telex	sans	400
+Zen Dots	display	400
+Phudu	display	300 400 500 600 700 800 900
+Akatab	sans	400 500 600 700 800 900
+Andada Pro	serif	400 400i 500 500i 600 600i 700 700i 800 800i
+Titan One	display	400
+Knewave	display	400
+Ma Shan Zheng	handwriting	400
+Inknut Antiqua	serif	300 400 500 600 700 800 900
+Kodchasan	sans	200 200i 300 300i 400 400i 500 500i 600 600i 700 700i
+Noto Sans Kannada	sans	100 200 300 400 500 600 700 800 900
+Beth Ellen	handwriting	400
+Eczar	serif	400 500 600 700 800
+Whisper	handwriting	400
+Farro	sans	300 400 500 700
+League Gothic	sans	400
+Marcellus SC	serif	400
+MonteCarlo	handwriting	400
+Baloo Tamma 2	display	400 500 600 700 800
+Candal	sans	400
+Mrs Saint Delafield	handwriting	400
+Rock Salt	handwriting	400
+Fahkwang	sans	200 200i 300 300i 400 400i 500 500i 600 600i 700 700i
+Finlandica Text	sans	100 100i 200 200i 300 300i 400 400i 500 500i 600 600i 700 700i 800 800i 900 900i
+Train One	display	400
+Alegreya Sans SC	sans	100 100i 300 300i 400 400i 500 500i 700 700i 800 800i 900 900i
+Voltaire	sans	400
+Charm	handwriting	400 700
+Merienda	handwriting	300 400 500 600 700 800 900
+Baloo Da 2	display	400 500 600 700 800
+Scada	sans	400 400i 700 700i
+Spline Sans	sans	300 400 500 600 700
+Ubuntu Mono	mono	400 400i 700 700i
+ZCOOL QingKe HuangYou	sans	400
+Zen Antique Soft	serif	400
+Aldrich	sans	400
+Fauna One	serif	400
+Limelight	display	400
+Kaisei Decol	serif	400 500 700
+Major Mono Display	mono	400
+Zalando Sans Expanded	sans	200 200i 300 300i 400 400i 500 500i 600 600i 700 700i 800 800i 900 900i
+Protest Revolution	display	400
+Reggae One	display	400
+IBM Plex Sans KR	sans	100 200 300 400 500 600 700
+Poltawski Nowy	serif	400 400i 500 500i 600 600i 700 700i
+Darumadrop One	display	400
+Leckerli One	handwriting	400
+Germania One	display	400
+Sumana	serif	400 700
+Amiko	sans	400 600 700
+Zalando Sans	sans	200 200i 300 300i 400 400i 500 500i 600 600i 700 700i 800 800i 900 900i
+Rubik Dirt	display	400
+BenchNine	sans	300 400 700
+Reddit Sans Condensed	sans	200 300 400 500 600 700 800 900
+Rubik Glitch	display	400
+Gentium Book Plus	serif	400 400i 700 700i
+Kosugi Maru	sans	400
+Baloo Bhaijaan 2	display	400 500 600 700 800
+Laila	serif	300 400 500 600 700
+Sunflower	sans	300 500 700
+Fustat	sans	200 300 400 500 600 700 800
+IM Fell DW Pica	serif	400 400i
+Secular One	sans	400
+Carattere	handwriting	400
+Sarala	sans	400 700
+TikTok Sans	sans	300 400 500 600 700 800 900
+Meddon	handwriting	400
+National Park	sans	200 300 400 500 600 700 800
+Gasoek One	sans	400
+Sansita	sans	400 400i 700 700i 800 800i 900 900i
+Kiwi Maru	serif	300 400 500
+Sarpanch	sans	400 500 600 700 800 900
+Baloo Chettan 2	display	400 500 600 700 800
+Gelasio	serif	400 400i 500 500i 600 600i 700 700i
+Sometype Mono	mono	400 400i 500 500i 600 600i 700 700i
+BIZ UDGothic	sans	400 700
+M PLUS 1 Code	mono	100 200 300 400 500 600 700
+Coiny	display	400
+Fira Mono	mono	400 500 700
+Oooh Baby	handwriting	400
+Hahmlet	serif	100 200 300 400 500 600 700 800 900
+Imprima	sans	400
+Mate	serif	400 400i
+Allison	handwriting	400
+Inder	sans	400
+Anek Tamil	sans	100 200 300 400 500 600 700 800
+Cormorant SC	serif	300 400 500 600 700
+Italiana	sans	400
+Aladin	display	400
+Lusitana	serif	400 700
+Yuji Mai	serif	400
+Handjet	display	100 200 300 400 500 600 700 800 900
+Gurajada	sans	400
+Allan	display	400 700
+Fontdiner Swanky	display	400
+Suez One	serif	400
+Tektur	display	400 500 600 700 800 900
+Andika	sans	400 400i 700 700i
+Euphoria Script	handwriting	400
+Buenard	serif	400 500 600 700
+Imperial Script	handwriting	400
+Rochester	handwriting	400
+Tomorrow	sans	100 100i 200 200i 300 300i 400 400i 500 500i 600 600i 700 700i 800 800i 900 900i
+Gamja Flower	handwriting	400
+Kreon	serif	300 400 500 600 700
+Chango	display	400
+Encode Sans Semi Expanded	sans	100 200 300 400 500 600 700 800 900
+Mountains of Christmas	display	400 700
+Vollkorn SC	serif	400 600 700 900
+Bowlby One	display	400
+IBM Plex Sans Hebrew	sans	100 200 300 400 500 600 700
+Momo Signature	sans	400
+Shojumaru	display	400
+Chiron GoRound TC	sans	200 300 400 500 600 700 800 900
+Noto Serif Tamil	serif	100 100i 200 200i 300 300i 400 400i 500 500i 600 600i 700 700i 800 800i 900 900i
+Mirza	serif	400 500 600 700
+Ruwudu	serif	400 500 600 700
+Spline Sans Mono	mono	300 300i 400 400i 500 500i 600 600i 700 700i
+Alan Sans	sans	300 400 500 600 700 800 900
+Neucha	handwriting	400
+Krub	sans	200 200i 300 300i 400 400i 500 500i 600 600i 700 700i
+Noto Sans Warang Citi	sans	400
+Platypi	serif	300 300i 400 400i 500 500i 600 600i 700 700i 800 800i
+Noto Sans Meetei Mayek	sans	100 200 300 400 500 600 700 800 900
+SN Pro	sans	200 200i 300 300i 400 400i 500 500i 600 600i 700 700i 800 800i 900 900i
+Varela	sans	400
+Cal Sans	sans	400
+DotGothic16	sans	400
+Noto Sans Math	sans	400
+Anonymous Pro	mono	400 400i 700 700i
+Zhi Mang Xing	handwriting	400
+Anek Latin	sans	100 200 300 400 500 600 700 800
+Berkshire Swash	handwriting	400
+Kantumruy Pro	sans	100 100i 200 200i 300 300i 400 400i 500 500i 600 600i 700 700i
+Noto Serif Khmer	serif	100 200 300 400 500 600 700 800 900
+Amita	handwriting	400 700
+Noto Emoji	sans	300 400 500 600 700
+Protest Riot	display	400
+Gantari	sans	100 100i 200 200i 300 300i 400 400i 500 500i 600 600i 700 700i 800 800i 900 900i
+Libre Barcode 39 Extended Text	display	400
+Sancreek	display	400
+Meie Script	handwriting	400
+Numans	sans	400
+Sintony	sans	400 700
+Antic	sans	400
+Economica	sans	400 400i 700 700i
+Goldman	display	400 700
+Mitr	sans	200 300 400 500 600 700
+Murecho	sans	100 200 300 400 500 600 700 800 900
+Vina Sans	display	400
+Damion	handwriting	400
+Noto Serif Kannada	serif	100 200 300 400 500 600 700 800 900
+Gowun Dodum	sans	400
+Markazi Text	serif	400 500 600 700
+Unkempt	display	400 700
+Saira Extra Condensed	sans	100 200 300 400 500 600 700 800 900
+Solway	serif	300 400 500 700 800
+Beiruti	sans	200 300 400 500 600 700 800 900
+Reem Kufi	sans	400 500 600 700
+Caprasimo	display	400
+Solitreo	handwriting	400
+Afacad	sans	400 400i 500 500i 600 600i 700 700i
+Alkatra	display	400 500 600 700
+Rambla	sans	400 400i 700 700i
+Fredericka the Great	display	400
+Jaldi	sans	400 700
+Mynerve	handwriting	400
+Baloo Tammudu 2	display	400 500 600 700 800
+Noto Serif HK	serif	200 300 400 500 600 700 800 900
+Palanquin Dark	sans	400 500 600 700
+Lemon	display	400
+Electrolize	sans	400
+Mukta Malar	sans	200 300 400 500 600 700 800
+Noto Sans Samaritan	sans	400
+Codystar	display	300 400
+Gudea	sans	400 400i 700
+LXGW WenKai TC	handwriting	300 400 700
+Julius Sans One	sans	400
+McLaren	display	400
+Noto Sans Oriya	sans	100 200 300 400 500 600 700 800 900
+Balsamiq Sans	display	400 400i 700 700i
+Encode Sans Semi Condensed	sans	100 200 300 400 500 600 700 800 900
+Homenaje	sans	400
+Antic Didone	serif	400
+Chicle	display	400
+Atkinson Hyperlegible Mono	sans	200 200i 300 300i 400 400i 500 500i 600 600i 700 700i 800 800i
+Tourney	display	100 100i 200 200i 300 300i 400 400i 500 500i 600 600i 700 700i 800 800i 900 900i
+Delius	handwriting	400
+Faculty Glyphic	sans	400
+Corben	display	400 700
+Grandstander	display	100 100i 200 200i 300 300i 400 400i 500 500i 600 600i 700 700i 800 800i 900 900i
+Ledger	serif	400
+Protest Strike	display	400
+Noto Sans Armenian	sans	100 200 300 400 500 600 700 800 900
+Qahiri	sans	400
+BBH Hegarty	sans	400
+Federo	sans	400
+Rakkas	display	400
+Caesar Dressing	display	400
+DynaPuff	display	400 500 600 700
+Marck Script	handwriting	400
+Grand Hotel	handwriting	400
+Gugi	display	400
+B612 Mono	mono	400 400i 700 700i
+Walter Turncoat	handwriting	400
+Chonburi	display	400
+Yeon Sung	display	400
+Fenix	serif	400
+Monoton	display	400
+Six Caps	sans	400
+Bona Nova	serif	400 400i 700
+Koulen	display	400
+Story Script	sans	400
+Calistoga	display	400
+Comic Relief	display	400 700
+Momo Trust Display	sans	400
+Fasthand	display	400
+IM Fell English	serif	400 400i
+Sansita Swashed	display	300 400 500 600 700 800 900
+Monofett	mono	400
+Reddit Sans	sans	200 200i 300 300i 400 400i 500 500i 600 600i 700 700i 800 800i 900 900i
+Zen Antique	serif	400
+Caladea	serif	400 400i 700 700i
+Denk One	sans	400
+Jomhuria	display	400
+Slabo 13px	serif	400
+Balthazar	serif	400
+Convergence	sans	400
+Sigmar One	display	400
+Anek Gujarati	sans	100 200 300 400 500 600 700 800
+Halant	serif	300 400 500 600 700
+Arbutus Slab	serif	400
+Oregano	display	400 400i
+Stack Sans Notch	sans	200 300 400 500 600 700
+Bigshot One	display	400
+STIX Two Math	serif	400
+Fragment Mono	mono	400 400i
+Sedgwick Ave	handwriting	400
+Trocchi	serif	400
+Asar	serif	400
+Castoro	serif	400 400i 500 500i 600 600i 700 700i
+Rubik Wet Paint	display	400
+Anek Kannada	sans	100 200 300 400 500 600 700 800
+Cormorant Unicase	serif	300 400 500 600 700
+Adamina	serif	400
+Mako	sans	400
+Devonshire	handwriting	400
+Libre Barcode 39 Text	display	400
+Baloo Bhaina 2	display	400 500 600 700 800
+Hachi Maru Pop	handwriting	400
+Song Myung	serif	400
+Noto Serif Gujarati	serif	100 200 300 400 500 600 700 800 900
+Spirax	display	400
+Yuji Boku	serif	400
+Goudy Bookletter 1911	serif	400
+Libre Barcode 39 Extended	display	400
+Vibur	handwriting	400
+Miniver	display	400
+Modak	display	400
+Jacquard 24	display	400
+Gulzar	serif	400
+Jolly Lodger	display	400
+Climate Crisis	display	400
+Coda	display	400 800
+Mouse Memoirs	sans	400
+Gabriela	serif	400
+Long Cang	handwriting	400
+Momo Trust Sans	sans	200 300 400 500 600 700 800
+Shalimar	handwriting	400
+Artifika	serif	400
+Noto Sans Coptic	sans	400
+Big Shoulders	display	100 200 300 400 500 600 700 800 900
+Bokor	display	400
+Hi Melody	handwriting	400
+Shanti	sans	400
+Mea Culpa	handwriting	400
+MuseoModerno	display	100 100i 200 200i 300 300i 400 400i 500 500i 600 600i 700 700i 800 800i 900 900i
+Wire One	sans	400
+Gemunu Libre	sans	200 300 400 500 600 700 800
+Hurricane	handwriting	400
+Birthstone	handwriting	400
+Noto Sans Mongolian	sans	400
+Aoboshi One	serif	400
+Jersey 20	display	400
+Copse	serif	400
+Single Day	display	400
+Geostar Fill	display	400
+Marmelad	sans	400
+Playpen Sans Arabic	handwriting	100 200 300 400 500 600 700 800
+Quintessential	handwriting	400
+Sunshiney	handwriting	400
+Atomic Age	display	400
+Monomakh	display	400
+Parkinsans	sans	300 400 500 600 700 800
+Castoro Titling	display	400
+Cedarville Cursive	handwriting	400
+Inclusive Sans	sans	300 300i 400 400i 500 500i 600 600i 700 700i
+Khmer	sans	400
+Elms Sans	sans	100 100i 200 200i 300 300i 400 400i 500 500i 600 600i 700 700i 800 800i 900 900i
+IBM Plex Sans Thai Looped	sans	100 200 300 400 500 600 700
+Libre Caslon Condensed	serif	400 400i 500 500i 600 600i 700 700i
+Amiri Quran	serif	400
+Notable	sans	400
+Karma	serif	300 400 500 600 700
+Shippori Antique B1	sans	400
+Iceberg	display	400
+Ropa Sans	sans	400 400i
+Manuale	serif	300 300i 400 400i 500 500i 600 600i 700 700i 800 800i
+Noto Sans Gurmukhi	sans	100 200 300 400 500 600 700 800 900
+Xanh Mono	mono	400 400i
+Unlock	display	400
+Bad Script	handwriting	400
+Hanuman	serif	100 200 300 400 500 600 700 800 900
+Medula One	display	400
+Niramit	sans	200 200i 300 300i 400 400i 500 500i 600 600i 700 700i
+Strait	sans	400
+Swanky and Moo Moo	handwriting	400
+Tiny5	display	100 100i 200 200i 300 300i 400 400i 500 500i 600 600i 700 700i 800 800i 900 900i
+Tiro Bangla	serif	400 400i
+Iceland	display	400
+Macondo Swash Caps	display	400
+Noto Serif Georgian	serif	100 200 300 400 500 600 700 800 900
+Montserrat Underline	sans	100 100i 200 200i 300 300i 400 400i 500 500i 600 600i 700 700i 800 800i 900 900i
+La Belle Aurore	handwriting	400
+Loved by the King	handwriting	400
+Spectral SC	serif	200 200i 300 300i 400 400i 500 500i 600 600i 700 700i 800 800i
+Crushed	display	400
+Mochiy Pop One	sans	400
+Reddit Mono	mono	200 300 400 500 600 700 800 900
+Kavivanar	handwriting	400
+Manjari	sans	100 400 700
+Agbalumo	display	400
+Moderustic	sans	300 400 500 600 700 800
+Aref Ruqaa	serif	400 700
+Londrina Outline	display	400
+Stack Sans Headline	sans	200 300 400 500 600 700
+Bellefair	serif	400
+Gayathri	sans	100 400 700
+Madimi One	sans	400
+Overpass Mono	mono	300 400 500 600 700
+Stylish	sans	400
+Amethysta	serif	400
+Chiron Sung HK	serif	200 200i 300 300i 400 400i 500 500i 600 600i 700 700i 800 800i 900 900i
+Metamorphous	display	400
+Oranienbaum	serif	400
+Akaya Telivigala	display	400
+Special Gothic Expanded One	sans	400
+Freehand	display	400
+Pliant	sans	100 100i 200 200i 300 300i 400 400i 500 500i 600 600i 700 700i 800 800i 900 900i
+Intel One Mono	mono	300 300i 400 400i 500 500i 600 600i 700 700i
+Timmana	sans	400
+Glory	sans	100 100i 200 200i 300 300i 400 400i 500 500i 600 600i 700 700i 800 800i
+Miriam Libre	sans	400 500 600 700
+Stalemate	handwriting	400
+Syncopate	sans	400 700
+Zen Tokyo Zoo	display	400
+Joti One	display	400
+Just Me Again Down Here	handwriting	400
+Belgrano	serif	400
+MedievalSharp	display	400
+Bungee Shade	display	400
+Inika	serif	400 700
+Nixie One	display	400
+AR One Sans	sans	400 500 600 700
+Lekton	mono	400 400i 700
+Mooli	sans	400
+Libertinus Sans	sans	400 400i 700
+Passions Conflict	handwriting	400
+Engagement	handwriting	400
+Mozilla Text	sans	200 300 400 500 600 700
+Sree Krushnadevaraya	serif	400
+Borel	handwriting	400
+Macondo	display	400
+Noto Sans Thaana	sans	100 200 300 400 500 600 700 800 900
+Kaisei Tokumin	serif	400 500 700 800
+Kripa	sans	100 200 300 400 500 600 700 800 900
+Ceviche One	display	400
+Jersey 10	display	400
+Kameron	serif	400 500 600 700
+Mukta Vaani	sans	200 300 400 500 600 700 800
+Squada One	display	400
+Libre Barcode 128	display	400
+Magra	sans	400 700
+Mozilla Headline	sans	200 300 400 500 600 700
+Orbit	sans	400
+Anta	sans	400
+Mogra	display	400
+Kaisei HarunoUmi	serif	400 500 700
+Kaisei Opti	serif	400 500 700
+Amarante	display	400
+Gidugu	sans	400
+Playwrite DE Grund	handwriting	100 200 300 400
+ZCOOL KuaiLe	sans	400
+Mali	handwriting	200 200i 300 300i 400 400i 500 500i 600 600i 700 700i
+Playwrite AU VIC Guides	handwriting	400
+Butcherman	display	400
+Finger Paint	display	400
+Playpen Sans Hebrew	handwriting	100 200 300 400 500 600 700 800
+Estedad	sans	100 200 300 400 500 600 700 800 900
+Sail	display	400
+Keania One	display	400
+Teachers	sans	400 400i 500 500i 600 600i 700 700i 800 800i
+Flamenco	display	300 400
+Livvic	sans	100 100i 200 200i 300 300i 400 400i 500 500i 600 600i 700 700i 900 900i
+REM	sans	100 100i 200 200i 300 300i 400 400i 500 500i 600 600i 700 700i 800 800i 900 900i
+Stack Sans Text	sans	200 300 400 500 600 700
+IM Fell Double Pica SC	serif	400
+Maitree	serif	200 300 400 500 600 700
+Bellota Text	display	300 300i 400 400i 700 700i
+Gaegu	handwriting	300 400 700
+Luxurious Roman	display	400
+Mandali	sans	400
+Martel Sans	sans	200 300 400 600 700 800 900
+Mr De Haviland	handwriting	400
+Playwrite FR Trad Guides	handwriting	400
+IM Fell French Canon SC	serif	400
+Sour Gummy	sans	100 100i 200 200i 300 300i 400 400i 500 500i 600 600i 700 700i 800 800i 900 900i
+Odibee Sans	display	400
+Delicious Handrawn	handwriting	400
+Playwrite IS	handwriting	100 200 300 400
+Skranji	display	400 700
+IM Fell Great Primer SC	serif	400
+Uncial Antiqua	display	400
+Ancizar Serif	serif	300 300i 400 400i 500 500i 600 600i 700 700i 800 800i 900 900i
+Gorditas	display	400 700
+Mukta Mahee	sans	200 300 400 500 600 700 800
+Nova Square	display	400
+Autour One	display	400
+Bagel Fat One	display	400
+Lugrasimo	handwriting	400
+Sekuya	display	400
+Nokora	sans	100 200 300 400 500 600 700 800 900
+Romanesco	handwriting	400
+Chela One	display	400
+Freeman	display	400
+Style Script	handwriting	400
+Text Me One	sans	400
+Gotu	sans	400
+Noto Serif Ethiopic	serif	100 200 300 400 500 600 700 800 900
+Stardos Stencil	display	400 700
+Tiro Telugu	serif	400 400i
+Kadwa	serif	400 700
+Sirin Stencil	display	400
+Lexend Tera	sans	100 200 300 400 500 600 700 800 900
+Water Brush	handwriting	400
+Lateef	serif	200 300 400 500 600 700 800
+Metal	display	400
+Niconne	handwriting	400
+Rasa	serif	300 300i 400 400i 500 500i 600 600i 700 700i
+New Tegomin	serif	400
+Ubuntu Sans	sans	100 100i 200 200i 300 300i 400 400i 500 500i 600 600i 700 700i 800 800i
+Alumni Sans Pinstripe	sans	400 400i
+Noto Sans Tangsa	sans	400 500 600 700
+Epunda Sans	sans	300 300i 400 400i 500 500i 600 600i 700 700i 800 800i 900 900i
+Bubblegum Sans	display	400
+Donegal One	serif	400
+Lacquer	display	400
+Kurale	serif	400
+Menbere	sans	100 200 300 400 500 600 700
+Alegreya SC	serif	400 400i 500 500i 700 700i 800 800i 900 900i
+Nuosu SIL	sans	400
+Ravi Prakash	display	400
+Noto Sans Osmanya	sans	400
+Black And White Picture	display	400
+Della Respira	serif	400
+Glegoo	serif	400 700
+Arbutus	serif	400
+Yusei Magic	sans	400
+Konkhmer Sleokchher	display	400
+Noto Rashi Hebrew	serif	100 200 300 400 500 600 700 800 900
+Fruktur	display	400 400i
+Hedvig Letters Sans	sans	400
+Ovo	serif	400
+Bigelow Rules	display	400
+Licorice	handwriting	400
+Palanquin	sans	100 200 300 400 500 600 700
+Praise	handwriting	400
+Vesper Libre	serif	400 500 700 900
+Elsie	display	400 900
+Hubballi	sans	400
+Inria Serif	serif	300 300i 400 400i 700 700i
+ADLaM Display	display	400
+Afacad Flux	sans	100 200 300 400 500 600 700 800 900 1000
+Geom	sans	300 300i 400 400i 500 500i 600 600i 700 700i 800 800i 900 900i
+Send Flowers	handwriting	400
+Tillana	display	400 500 600 700 800
+Barrio	display	400
+Lunasima	sans	400 700
+Pathway Extreme	sans	100 100i 200 200i 300 300i 400 400i 500 500i 600 600i 700 700i 800 800i 900 900i
+Abyssinica SIL	serif	400
+Athiti	sans	200 300 400 500 600 700
+Buda	display	300
+Stoke	serif	300 400
+Armata	sans	400
+Cambo	serif	400
+Miltonian Tattoo	display	400
+Stint Ultra Condensed	serif	400
+Stalinist One	display	400
+KoHo	sans	200 200i 300 300i 400 400i 500 500i 600 600i 700 700i
+Sahitya	serif	400 700
+Kumar One	display	400
+Mochiy Pop P One	sans	400
+Ancizar Sans	sans	100 100i 200 200i 300 300i 400 400i 500 500i 600 600i 700 700i 800 800i 900 900i 1000 1000i
+B612	sans	400 400i 700 700i
+Expletus Sans	display	400 400i 500 500i 600 600i 700 700i
+Sedan SC	serif	400
+Cactus Classical Serif	serif	400
+Inria Sans	sans	300 300i 400 400i 700 700i
+Mr Bedfort	handwriting	400
+Radley	serif	400 400i
+Scope One	serif	400
+Cossette Titre	sans	400 700
+Luxurious Script	handwriting	400
+Bakbak One	display	400
+Ubuntu Sans Mono	mono	400 400i 500 500i 600 600i 700 700i
+Proza Libre	sans	400 400i 500 500i 600 600i 700 700i 800 800i
+Ranga	display	400 700
+Dangrek	display	400
+Playwrite MX Guides	handwriting	400
+Bilbo Swash Caps	handwriting	400
+Noto Sans Thai Looped	sans	100 200 300 400 500 600 700 800 900
+Oi	display	400
+Mallanna	sans	400
+Alumni Sans Inline One	display	400 400i
+Baloo Paaji 2	display	400 500 600 700 800
+Hedvig Letters Serif	serif	400
+Doto	sans	100 200 300 400 500 600 700 800 900
+Kalnia	serif	100 200 300 400 500 600 700
+Kotta One	serif	400
+Norican	handwriting	400
+Cossette Texte	sans	400 700
+Nova Oval	display	400
+Ephesis	handwriting	400
+Jacques Francois	serif	400
+Noto Sans Runic	sans	400
+Pattaya	sans	400
+Cherry Bomb One	display	400
+Huninn	sans	400
+League Script	handwriting	400
+Mate SC	serif	400
+Podkova	serif	400 500 600 700 800
+Twinkle Star	handwriting	400
+Tai Heritage Pro	serif	400 700
+Bungee Hairline	display	400
+Kelly Slab	display	400
+Linefont	display	100 200 300 400 500 600 700 800 900 1000
+Mrs Sheppards	handwriting	400
+Fascinate	display	400
+Playwrite AU QLD	handwriting	100 200 300 400
+Viaoda Libre	display	400
+Peddana	serif	400
+Spinnaker	sans	400
+Arya	sans	400 700
+Ga Maamli	display	400
+Coming Soon	handwriting	400
+East Sea Dokdo	handwriting	400
+Passero One	display	400
+Bonbon	handwriting	400
+Patrick Hand SC	handwriting	400
+Cabin Sketch	display	400 700
+Jersey 15	display	400
+Kolker Brush	handwriting	400
+Noto Sans Sora Sompeng	sans	400 500 600 700
+Original Surfer	display	400
+Grape Nuts	handwriting	400
+Noto Serif Thai	serif	100 200 300 400 500 600 700 800 900
+Sankofa Display	sans	400
+Metrophobic	sans	400
+Tiro Tamil	serif	400 400i
+BhuTuka Expanded One	serif	400
+Grechen Fuemen	handwriting	400
+Clicker Script	handwriting	400
+Plaster	display	400
+Ballet	handwriting	400
+Playwrite US Modern	handwriting	100 200 300 400
+Noto Serif Tangut	serif	400
+Seymour One	sans	400
+Vast Shadow	serif	400
+Kings	handwriting	400
+Mina	sans	400 700
+Kedebideri	sans	400 500 600 700 800 900
+Suranna	serif	400
+Updock	handwriting	400
+Headland One	serif	400
+Jaini Purva	display	400
+Sniglet	display	400 800
+Londrina Sketch	display	400
+Amarna	sans	100 100i 200 200i 300 300i 400 400i 500 500i 600 600i 700 700i
+Montagu Slab	serif	100 200 300 400 500 600 700
+Arizonia	handwriting	400
+Peralta	serif	400
+Ponomar	display	400
+Averia Sans Libre	display	300 300i 400 400i 700 700i
+Noto Sans Carian	sans	400
+Kode Mono	mono	400 500 600 700
+Noto Sans Hanunoo	sans	400
+Lustria	serif	400
+Odor Mean Chey	serif	400
+Winky Rough	sans	300 300i 400 400i 500 500i 600 600i 700 700i 800 800i 900 900i
+Epunda Slab	serif	300 300i 400 400i 500 500i 600 600i 700 700i 800 800i 900 900i
+Fascinate Inline	display	400
+Love Ya Like A Sister	display	400
+Slackey	display	400
+M PLUS U	sans	100 200 300 400 500 600 700 800 900
+Playwrite US Trad	handwriting	100 200 300 400
+Yrsa	serif	300 300i 400 400i 500 500i 600 600i 700 700i
+Cormorant Upright	serif	300 400 500 600 700
+Edu SA Hand	handwriting	400 500 600 700
+IM Fell English SC	serif	400
+Firjar	sans	100 200 300 400 500 600 700 800
+Mohave	sans	300 300i 400 400i 500 500i 600 600i 700 700i
+IBM Plex Sans Devanagari	sans	100 200 300 400 500 600 700
+Slackside One	handwriting	400
+Alike Angular	serif	400
+Bungee Inline	display	400
+Ole	handwriting	400
+Carme	sans	400
+Snowburst One	display	400
+Trade Winds	display	400
+Noto Sans Sunuwar	sans	400
+Protest Guerrilla	display	400
+Yuji Syuku	serif	400
+Doppio One	sans	400
+Just Another Hand	handwriting	400
+Aubrey	display	400
+Nata Sans	sans	100 200 300 400 500 600 700 800 900
+Rubik Puddles	display	400
+Brawler	serif	400 700
+Herr Von Muellerhoff	handwriting	400
+Rubik Microbe	display	400
+Bpmf Iansui	handwriting	400
+Molengo	sans	400
+GFS Neohellenic	sans	400 400i 700 700i
+Noto Sans Takri	sans	400
+Zen Kurenaido	sans	400
+Genos	sans	100 100i 200 200i 300 300i 400 400i 500 500i 600 600i 700 700i 800 800i 900 900i
+Noto Sans Bamum	sans	400 500 600 700
+Port Lligat Sans	sans	400
+BioRhyme	serif	200 300 400 500 600 700 800
+Edu NSW ACT Cursive	handwriting	400 500 600 700
+Kumar One Outline	display	400
+David Libre	serif	400 500 700
+Galada	display	400
+Noto Sans Nandinagari	sans	400
+Nova Round	display	400
+Rock 3D	display	400
+Siemreap	sans	400
+Turret Road	display	200 300 400 500 700 800
+Federant	display	400
+Playwrite IT Moderna	handwriting	100 200 300 400
+Seaweed Script	display	400
+Noto Sans Ethiopic	sans	100 200 300 400 500 600 700 800 900
+Noto Sans Yi	sans	400
+Sulphur Point	sans	300 400 700
+Birthstone Bounce	handwriting	400 500
+Playwrite NL	handwriting	100 200 300 400
+Noto Music	sans	400
+Noto Serif Yezidi	serif	400 500 600 700
+Playwrite PT	handwriting	100 200 300 400
+Alatsi	sans	400
+Anaheim	sans	400 500 600 700 800
+Flow Rounded	display	400
+Noto Sans Syloti Nagri	sans	400
+Noto Serif Hebrew	serif	100 200 300 400 500 600 700 800 900
+Noto Serif Tibetan	serif	100 200 300 400 500 600 700 800 900
+Playpen Sans	handwriting	100 200 300 400 500 600 700 800
+Qwigley	handwriting	400
+Saira Stencil	display	100 100i 200 200i 300 300i 400 400i 500 500i 600 600i 700 700i 800 800i 900 900i
+Average Sans	sans	400
+Bonheur Royale	handwriting	400
+Noto Sans Brahmi	sans	400
+Almendra	serif	400 400i 700 700i
+Bellota	display	300 300i 400 400i 700 700i
+Bpmf Zihi Kai Std	sans	400
+Lavishly Yours	handwriting	400
+Libertinus Serif	serif	400 400i 600 600i 700 700i
+Lancelot	display	400
+Noto Sans Sundanese	sans	400 500 600 700
+Agdasima	sans	400 700
+Blaka Hollow	display	400
+Grenze	serif	100 100i 200 200i 300 300i 400 400i 500 500i 600 600i 700 700i 800 800i 900 900i
+Bahiana	display	400
+Bitcount Prop Double	display	100 200 300 400 500 600 700 800 900
+Duru Sans	sans	400
+Marvel	sans	400 400i 700 700i
+Yuji Hentaigana Akari	handwriting	400
+Playwrite NG Modern	handwriting	100 200 300 400
+Ysabeau SC	sans	1 100 200 300 400 500 600 700 800 900 1000
+Chocolate Classical Sans	sans	400
+Noto Sans Tai Le	sans	400
+Flow Circular	display	400
+Noto Sans Avestan	sans	400
+Megrim	display	400
+Noto Serif Makasar	serif	400
+Truculenta	sans	100 200 300 400 500 600 700 800 900
+ZCOOL XiaoWei	sans	400
+Playwrite BE WAL	handwriting	100 200 300 400
+Noto Serif Ottoman Siyaq	serif	400
+Montenegrin Gothic One	serif	400
+Ribeye	display	400
+Noto Sans Buginese	sans	400
+Square Peg	handwriting	400
+Noto Sans Old North Arabian	sans	400
+Oldenburg	display	400
+Noto Sans Syriac Western	sans	100 200 300 400 500 600 700 800 900
+Mansalva	handwriting	400
+Noto Sans Caucasian Albanian	sans	400
+Noto Sans Ol Chiki	sans	400 500 600 700
+The Girl Next Door	handwriting	400
+BBH Bogle	sans	400
+Kavoon	display	400
+Playwrite NZ	handwriting	100 200 300 400
+Julee	handwriting	400
+Noto Sans Cham	sans	100 200 300 400 500 600 700 800 900
+Playwrite PE	handwriting	100 200 300 400
+Comme	sans	100 200 300 400 500 600 700 800 900
+Qwitcher Grypen	handwriting	400 700
+Emilys Candy	display	400
+Noto Sans Osage	sans	400
+Frijole	display	400
+Redaction 50	display	400 400i 700
+Spicy Rice	display	400
+Yuyu	handwriting	400
+Encode Sans Expanded	sans	100 200 300 400 500 600 700 800 900
+Explora	handwriting	400
+Noto Sans Inscriptional Pahlavi	sans	400
+Edu TAS Beginner	handwriting	400 500 600 700
+Noto Sans Newa	sans	400
+Yomogi	handwriting	400
+Noto Sans Imperial Aramaic	sans	400
+Playpen Sans Thai	handwriting	100 200 300 400 500 600 700 800
+Risque	display	400
+Rouge Script	handwriting	400
+Yuji Hentaigana Akebono	handwriting	400
+BJCree	serif	400 500 600 700
+Sansation	sans	300 300i 400 400i 700 700i
+UnifrakturCook	display	700
+Caudex	serif	400 400i 700 700i
+Delius Swash Caps	handwriting	400
+Gluten	display	100 200 300 400 500 600 700 800 900
+Idiqlat	serif	200 300 400
+Pompiere	display	400
+Capriola	sans	400
+Lumanosimo	handwriting	400
+Beau Rivage	handwriting	400
+Playwrite AU TAS Guides	handwriting	400
+Baskervville SC	serif	400 500 600 700
+Noto Sans Mende Kikakui	sans	400
+Rubik Pixels	display	400
+Atma	display	300 400 500 600 700
+Cute Font	display	400
+Noto Sans Ogham	sans	400
+Goblin One	display	400
+Redaction 35	display	400 400i 700
+Wendy One	sans	400
+Asul	serif	400 700
+Noto Sans Sogdian	sans	400
+Overlock	display	400 400i 700 700i 900 900i
+IM Fell French Canon	serif	400 400i
+Jersey 25 Charted	display	400
+Galindo	display	400
+Playwrite AU SA Guides	handwriting	400
+Aguafina Script	handwriting	400
+Esteban	serif	400
+Playwrite DE VA	handwriting	100 200 300 400
+Noto Sans Meroitic	sans	400
+Quando	serif	400
+Rubik Moonrocks	display	400
+Cutive	serif	400
+Edu VIC WA NT Hand Pre	handwriting	400 500 600 700
+Akaya Kanadaka	display	400
+Redaction 10	serif	400 400i 700
+Poetsen One	display	400
+Kufam	sans	400 400i 500 500i 600 600i 700 700i 800 800i 900 900i
+Noto Sans Linear B	sans	400
+Srisakdi	display	400 700
+Lexend Mega	sans	100 200 300 400 500 600 700 800 900
+Noto Sans Psalter Pahlavi	sans	400
+Parastoo	serif	400 500 600 700
+Prosto One	display	400
+Comforter	handwriting	400
+Noto Sans Old Sogdian	sans	400
+Noto Sans Mandaic	sans	400
+Libertinus Math	display	400
+Noto Serif Ahom	serif	400
+Playwrite PT Guides	handwriting	400
+Playwrite CA Guides	handwriting	400
+Betania Patmos GDL	handwriting	400
+Pavanam	sans	400
+Playwrite PE Guides	handwriting	400
+Playwrite DK Uloopet Guides	handwriting	400
+Playwrite RO Guides	handwriting	400
+Jomolhari	serif	400
+Playwrite GB S Guides	handwriting	400 400i
+Battambang	display	100 300 400 700 900
+Dorsa	sans	400
+Playwrite DE LA Guides	handwriting	400
+Playwrite NZ Basic Guides	handwriting	400
+Playwrite ES Guides	handwriting	400
+Rationale	sans	400
+Playwrite CU	handwriting	100 200 300 400
+Contrail One	display	400
+IM Fell Great Primer	serif	400 400i
+Lisu Bosa	serif	200 200i 300 300i 400 400i 500 500i 600 600i 700 700i 800 800i 900 900i
+Asimovian	sans	400
+Stick No Bills	sans	200 300 400 500 600 700 800
+Cambay	sans	400 400i 700 700i
+Noto Serif Armenian	serif	100 200 300 400 500 600 700 800 900
+Noto Serif Vithkuqi	serif	400 500 600 700
+Jockey One	sans	400
+Schoolbell	handwriting	400
+Tiro Devanagari Marathi	serif	400 400i
+Noto Sans Medefaidrin	sans	400 500 600 700
+Rum Raisin	sans	400
+Dhurjati	sans	400
+Noto Sans Old Hungarian	sans	400
+Noto Sans Vai	sans	400
+Dawning of a New Day	handwriting	400
+Maname	serif	400
+Manufacturing Consent	display	400
+Oleo Script Swash Caps	display	400 700
+Ramaraja	serif	400
+Tilt Neon	display	400
+Poor Story	display	400
+IM Fell DW Pica SC	serif	400
+Fuzzy Bubbles	handwriting	400 700
+Noto Serif Khojki	serif	400 500 600 700
+Lovers Quarrel	handwriting	400
+Erica One	display	400
+Red Rose	display	300 400 500 600 700
+Liter	sans	400
+Average	serif	400
+Redacted	display	400
+Braah One	sans	400
+Cherry Swash	display	400 700
+Bruno Ace SC	display	400
+Anek Malayalam	sans	100 200 300 400 500 600 700 800
+Gveret Levin	handwriting	400
+Karantina	display	300 400 700
+Chilanka	handwriting	400
+Vujahday Script	handwriting	400
+Noto Sans Tagalog	sans	400
+Redaction	serif	400 400i 700
+Bruno Ace	display	400
+Charmonman	handwriting	400 700
+Ruthie	handwriting	400
+New Rocker	display	400
+Rosarivo	serif	400 400i
+Jacquard 12	display	400
+Special Gothic Condensed One	sans	400
+Carrois Gothic SC	sans	400
+Tienne	serif	400 700 900
+Fresca	sans	400
+Arima	display	100 200 300 400 500 600 700
+Noto Sans PhagsPa	sans	400
+Noto Serif Gurmukhi	serif	100 200 300 400 500 600 700 800 900
+Yuyu Short	handwriting	400
+Harmattan	sans	400 500 600 700
+Wallpoet	display	400
+Englebert	sans	400
+TASA Orbiter	sans	400 500 600 700 800
+Kenia	display	400
+Libre Barcode 128 Text	display	400
+Asset	display	400
+Alyamama	serif	300 400 500 600 700 800 900
+Supermercado One	display	400
+Ysabeau Infant	sans	1 1i 100 100i 200 200i 300 300i 400 400i 500 500i 600 600i 700 700i 800 800i 900 900i 1000 1000i
+Winky Sans	sans	300 300i 400 400i 500 500i 600 600i 700 700i 800 800i 900 900i
+Noto Sans Palmyrene	sans	400
+Tauri	sans	400
+Badeen Display	display	400
+Padauk	sans	400 700
+Imbue	serif	100 200 300 400 500 600 700 800 900
+Noto Sans Elbasan	sans	400
+Noto Sans Lepcha	sans	400
+Coustard	serif	400 900
+Noto Sans Bassa Vah	sans	400 500 600 700
+Noto Sans Bhaiksuki	sans	400
+WindSong	handwriting	400 500
+Chiron Hei HK	sans	200 200i 300 300i 400 400i 500 500i 600 600i 700 700i 800 800i 900 900i
+Rubik Bubbles	display	400
+Playwrite NZ Guides	handwriting	400
+Happy Monkey	display	400
+Glass Antiqua	display	400
+Noto Sans Gothic	sans	400
+Poly	serif	400 400i
+BBH Bartle	sans	400
+Betania Patmos In GDL	handwriting	400
+Sue Ellen Francisco	handwriting	400
+Kablammo	display	400
+Playwrite DE Grund Guides	handwriting	400
+WDXL Lubrifont JP N	sans	400
+Asta Sans	sans	300 400 500 600 700 800
+Fuggles	handwriting	400
+Kapakana	handwriting	300 400
+Comforter Brush	handwriting	400
+Tiro Devanagari Sanskrit	serif	400 400i
+Encode Sans SC	sans	100 200 300 400 500 600 700 800 900
+Give You Glory	handwriting	400
+Playwrite ES Deco Guides	handwriting	400
+Nova Slim	display	400
+LXGW WenKai Mono TC	mono	300 400 700
+Gideon Roman	display	400
+Lily Script One	display	400
+Smythe	display	400
+Salsa	display	400
+Over the Rainbow	handwriting	400
+Thasadith	sans	400 400i 700 700i
+Fleur De Leah	handwriting	400
+Tenali Ramakrishna	sans	400
+Playwrite NG Modern Guides	handwriting	400
+Holtwood One SC	serif	400
+Moon Dance	handwriting	400
+Dynalight	display	400
+Island Moments	handwriting	400
+Noto Sans Canadian Aboriginal	sans	100 200 300 400 500 600 700 800 900
+Offside	display	400
+Preahvihear	sans	400
+Simonetta	display	400 400i 900 900i
+Edu QLD Hand	handwriting	400 500 600 700
+Henny Penny	display	400
+Princess Sofia	handwriting	400
+Moul	display	400
+Redressed	handwriting	400
+Ewert	display	400
+NTR	sans	400
+IM Fell Double Pica	serif	400 400i
+Noto Serif Sinhala	serif	100 200 300 400 500 600 700 800 900
+Tilt Prism	display	400
+Noto Sans Linear A	sans	400
+Ranchers	display	400
+Arsenal SC	sans	400 400i 700 700i
+Felipa	handwriting	400
+TASA Explorer	sans	400 500 600 700 800
+Astloch	display	400 700
+Nova Mono	mono	400
+Ruluko	sans	400
+Alkalami	serif	400
+Playwrite FR Moderne	handwriting	100 200 300 400
+Condiment	handwriting	400
+Galdeano	sans	400
+Modern Antiqua	display	400
+Bodoni Moda SC	serif	400 400i 500 500i 600 600i 700 700i 800 800i 900 900i
+Iansui	handwriting	400
+Boldonse	display	400
+Inspiration	handwriting	400
+Londrina Shadow	display	400
+Waiting for the Sunrise	handwriting	400
+Babylonica	handwriting	400
+Rubik Distressed	display	400
+Marhey	display	300 400 500 600 700
+Tiro Kannada	serif	400 400i
+Nova Script	display	400
+Sarina	display	400
+Waterfall	handwriting	400
+Diplomata SC	display	400
+Orelega One	display	400
+Noto Serif Telugu	serif	100 200 300 400 500 600 700 800 900
+Bacasime Antique	serif	400
+Sedan	serif	400 400i
+Chenla	display	400
+Dr Sugiyama	handwriting	400
+Molle	handwriting	400i
+Gafata	sans	400
+Tuffy	sans	400 400i 700 700i
+Edu SA Beginner	handwriting	400 500 600 700
+Hind Mysuru	sans	300 400 500 600 700
+Noto Sans Tai Viet	sans	400
+Micro 5	display	400
+Puritan	sans	400 400i 700 700i
+Valley Sans	sans	100 100i 200 200i 300 300i 400 400i 500 500i 600 600i 700 700i 800 800i 900 900i
+Diplomata	display	400
+Koh Santepheap	serif	100 300 400 700 900
+Chau Philomene One	sans	400 400i
+Ribeye Marrow	display	400
+Gupter	serif	400 500 700
+Triodion	display	400
+Playwrite CA	handwriting	100 200 300 400
+Habibi	serif	400
+Varta	sans	300 400 500 600 700
+Rubik Iso	display	400
+Blaka	display	400
+Tiro Gurmukhi	serif	400 400i
+Alike	serif	400
+Crafty Girls	handwriting	400
+Noto Serif Myanmar	serif	100 200 300 400 500 600 700 800 900
+Joan	serif	400
+Noto Sans Anatolian Hieroglyphs	sans	400
+Alumni Sans Collegiate One	sans	400 400i
+Stick	sans	400
+Cause	handwriting	100 200 300 400 500 600 700 800 900
+Jacquarda Bastarda 9	display	400
+Rubik Maps	display	400
+Jaro	sans	400
+Revalia	display	400
+Noto Sans Cherokee	sans	100 200 300 400 500 600 700 800 900
+Hanalei Fill	display	400
+Edu VIC WA NT Hand	handwriting	400 500 600 700
+Flow Block	display	400
+Rubik Scribble	display	400
+Kulim Park	sans	200 200i 300 300i 400 400i 600 600i 700 700i
+Noto Sans Phoenician	sans	400
+Pochaevsk	display	400
+Rubik Burned	display	400
+Victor Mono	mono	100 100i 200 200i 300 300i 400 400i 500 500i 600 600i 700 700i
+Overlock SC	display	400
+Rubik Gemstones	display	400
+Datatype	mono	100 200 300 400 500 600 700 800 900
+Hubot Sans	sans	200 200i 300 300i 400 400i 500 500i 600 600i 700 700i 800 800i 900 900i
+Vibes	display	400
+Bitcount Single	display	100 200 300 400 500 600 700 800 900
+Playwrite VN	handwriting	100 200 300 400
+Playwrite ZA	handwriting	100 200 300 400
+Margarine	display	400
+Playwrite GB S	handwriting	100 100i 200 200i 300 300i 400 400i
+Prociono	serif	400
+Labrada	serif	100 100i 200 200i 300 300i 400 400i 500 500i 600 600i 700 700i 800 800i 900 900i
+Raleway Dots	display	400
+Langar	display	400
+Rhodium Libre	serif	400
+Gajraj One	display	400
+Bpmf Huninn	sans	400
+Cherry Cream Soda	display	400
+Are You Serious	handwriting	400
+Short Stack	handwriting	400
+Rubik Beastly	display	400
+SUSE	sans	100 100i 200 200i 300 300i 400 400i 500 500i 600 600i 700 700i 800 800i 900 900i
+Playwrite DE SAS	handwriting	100 200 300 400
+Road Rage	display	400
+Dekko	handwriting	400
+Rubik 80s Fade	display	400
+Almendra SC	serif	400
+Rubik Glitch Pop	display	400
+Gentium Plus	serif	400 400i 700 700i
+Rubik Vinyl	display	400
+M PLUS Code Latin	sans	100 200 300 400 500 600 700
+Smooch	handwriting	400
+Noto Sans NKo	sans	400
+Libertinus Serif Display	display	400
+Noto Sans Nag Mundari	sans	400 500 600 700
+Noto Sans Marchen	sans	400
+Tirra	sans	400 500 600 700 800 900
+Ysabeau	sans	1 1i 100 100i 200 200i 300 300i 400 400i 500 500i 600 600i 700 700i 800 800i 900 900i 1000 1000i
+Montez	handwriting	400
+Playwrite GB J	handwriting	100 100i 200 200i 300 300i 400 400i
+Noto Sans Old Italic	sans	400
+Ruge Boogie	handwriting	400
+Sevillana	display	400
+Maiden Orange	serif	400
+Agu Display	display	400
+Girassol	display	400
+Noto Serif Oriya	serif	400 500 600 700
+Noto Sans Glagolitic	sans	400
+The Nautigal	handwriting	400 700
+Matemasie	sans	400
+Noto Serif Malayalam	serif	100 200 300 400 500 600 700 800 900
+Delius Unicase	handwriting	400 700
+Playwrite ID	handwriting	100 200 300 400
+Narnoor	sans	400 500 600 700 800
+Noto Serif Old Uyghur	serif	400
+Playwrite IN	handwriting	100 200 300 400
+Life Savers	display	400 700 800
+Scoutie Sans	sans	200 200i 300 300i 400 400i 500 500i 600 600i 700 700i 800 800i
+Cherish	handwriting	400
+Exile	display	400
+Playwrite BR	handwriting	100 200 300 400
+Festive	handwriting	400
+Noto Sans Grantha	sans	400
+Zilla Slab Highlight	serif	400 700
+Kdam Thmor Pro	sans	400
+Playwrite AR	handwriting	100 200 300 400
+Freckle Face	display	400
+Noto Sans Ugaritic	sans	400
+Syne Tactile	display	400
+Noto Sans Old Turkic	sans	400
+Palette Mosaic	display	400
+Trispace	sans	100 200 300 400 500 600 700 800
+Danfo	serif	400
+Milonga	display	400
+Katibeh	display	400
+Bitcount	display	100 200 300 400 500 600 700 800 900
+Noto Sans Syriac Eastern	sans	100 200 300 400 500 600 700 800 900
+Sono	sans	200 300 400 500 600 700 800
+Tagesschrift	display	400
+Playwrite AU TAS	handwriting	100 200 300 400
+Bahianita	display	400
+Dokdo	display	400
+Playwrite NZ Basic	handwriting	100 200 300 400
+Playwrite HR Lijeva	handwriting	100 200 300 400
+Tapestry	handwriting	400
+Bytesized	sans	400
+Nova Flat	display	400
+Isometra	serif	400
+Sofadi One	display	400
+Agrave Pro	handwriting	100 200 300 400 500 600 700
+Playwrite FR Trad	handwriting	100 200 300 400
+Playwrite NO	handwriting	100 200 300 400
+Noto Sans Chakma	sans	400
+Noto Sans Hatran	sans	400
+Suwannaphum	serif	100 300 400 700 900
+Ponnala	display	400
+Montaga	serif	400
+Playwrite US Trad Guides	handwriting	400
+Edu AU VIC WA NT Dots	handwriting	400 500 600 700
+Gwendolyn	handwriting	400 700
+Rubik Doodle Triangles	display	400
+Griffy	display	400
+Nosifer	display	400
+Clarity City	sans	100 100i 200 200i 300 300i 400 400i 500 500i 600 600i 700 700i 800 800i 900 900i
+Kranky	display	400
+Playwrite CO	handwriting	100 200 300 400
+Alien Block	display	400
+Rubik Spray Paint	display	400
+Content	display	400 700
+Hanalei	display	400
+Sura	serif	400 700
+Jim Nightshade	handwriting	400
+Noto Sans Mahajani	sans	400
+Noto Sans Khojki	sans	400
+Wittgenstein	serif	400 400i 500 500i 600 600i 700 700i 800 800i 900 900i
+Baumans	display	400
+Tac One	sans	400
+Moo Lah Lah	display	400
+Paprika	display	400
+Redaction 100	display	400 400i 700
+Linden Hill	serif	400 400i
+Noto Sans Sharada	sans	400
+Yarndings 20 Charted	display	400
+Noto Serif Todhri	serif	400
+Cascadia Code	sans	200 200i 300 300i 400 400i 500 500i 600 600i 700 700i
+Noto Serif Grantha	serif	400
+Texturina	serif	100 100i 200 200i 300 300i 400 400i 500 500i 600 600i 700 700i 800 800i 900 900i
+Jacquard 12 Charted	display	400
+Kanchenjunga	sans	400 500 600 700
+Smokum	display	400
+Wavefont	display	100 200 300 400 500 600 700 800 900 1000
+Marko One	serif	400
+Noto Serif Hentaigana	serif	200 300 400 500 600 700 800 900
+Warnes	display	400
+Nerko One	handwriting	400
+Orienta	sans	400
+Playwrite CO Guides	handwriting	400
+Noto Sans NKo Unjoined	sans	400 500 600 700
+Libertinus Keyboard	display	400
+Cantora One	sans	400
+Redaction 20	serif	400 400i 700
+Kay Pho Du	serif	400 500 600 700
+Port Lligat Slab	serif	400
+Jersey 15 Charted	display	400
+Sigmar	display	400
+Playwrite CL Guides	handwriting	400
+Noto Sans Lydian	sans	400
+Diphylleia	serif	400
+Cagliostro	sans	400
+Noto Sans Javanese	sans	400 500 600 700
+Anek Odia	sans	100 200 300 400 500 600 700 800
+Noto Sans SignWriting	sans	400
+Bitcount Prop Single	display	100 200 300 400 500 600 700 800 900
+Jacquard 24 Charted	display	400
+Eagle Lake	handwriting	400
+Iosevka Charon	mono	300 300i 400 400i 500 500i 700 700i
+Miltonian	display	400
+BIZ UDMincho	serif	400 700
+Jersey 20 Charted	display	400
+Noto Sans Kawi	sans	400 500 600 700
+Bilbo	handwriting	400
+Noto Sans Hanifi Rohingya	sans	400 500 600 700
+Noto Sans Soyombo	sans	400
+Yaldevi	sans	200 300 400 500 600 700
+Playwrite NL Guides	handwriting	400
+Noto Sans Buhid	sans	400
+Jacques Francois Shadow	display	400
+Ramsina	serif	400
+Underdog	display	400
+Averia Gruesa Libre	display	400
+Playwrite BR Guides	handwriting	400
+Yarndings 12 Charted	display	400
+Libre Barcode EAN13 Text	display	400
+Playwrite ID Guides	handwriting	400
+Jacquarda Bastarda 9 Charted	display	400
+Stint Ultra Expanded	serif	400
+Noto Sans Chorasmian	sans	400
+Vend Sans	sans	300 300i 400 400i 500 500i 600 600i 700 700i
+Playwrite TZ Guides	handwriting	400
+Noto Sans Kharoshthi	sans	400
+Almendra Display	display	400
+Noto Sans Kayah Li	sans	400 500 600 700
+Noto Sans Saurashtra	sans	400
+Noto Sans Indic Siyaq Numbers	sans	400
+Noto Sans Mro	sans	400
+WDXL Lubrifont TC	sans	400
+Kite One	sans	400
+Liu Jian Mao Cao	handwriting	400
+Playwrite GB J Guides	handwriting	400 400i
+Noto Sans Manichaean	sans	400
+Emblema One	display	400
+Noto Sans Lycian	sans	400
+Neonderthaw	handwriting	400
+Playwrite BE VLG Guides	handwriting	400
+Anek Gurmukhi	sans	100 200 300 400 500 600 700 800
+Playwrite CU Guides	handwriting	400
+Playwrite PL Guides	handwriting	400
+Farsan	display	400
+Playwrite IS Guides	handwriting	400
+Playwrite DK Loopet Guides	handwriting	400
+Chathura	sans	100 300 400 700 800
+Playwrite IE Guides	handwriting	400
+Playwrite NO Guides	handwriting	400
+New Amsterdam	sans	400
+Playwrite DE SAS Guides	handwriting	400
+Playwrite IT Trad Guides	handwriting	400
+Playwrite US Modern Guides	handwriting	400
+Shizuru	display	400
+Playwrite HR Lijeva Guides	handwriting	400
+Playwrite SK Guides	handwriting	400
+Playwrite ZA Guides	handwriting	400
+Ojuju	sans	200 300 400 500 600 700 800
+Geist Pixel	display	400
+Sixtyfour	mono	400
+Bungee Outline	display	400
+Grey Qo	handwriting	400
+Noto Sans Lao Looped	sans	100 200 300 400 500 600 700 800 900
+Meera Inimai	sans	400
+SUSE Mono	sans	100 100i 200 200i 300 300i 400 400i 500 500i 600 600i 700 700i 800 800i
+Caramel	handwriting	400
+Mystery Quest	display	400
+Geomini	sans	200 300 400 500 600 700 800
+Nova Cut	display	400
+Big Shoulders Stencil	display	100 200 300 400 500 600 700 800 900
+Lakki Reddy	handwriting	400
+Gidole	sans	400
+Noto Sans Pahawh Hmong	sans	400
+Wellfleet	serif	400
+Playwrite PL	handwriting	100 200 300 400
+Miss Fajardose	handwriting	400
+Vampiro One	display	400
+Trykker	serif	400
+Noto Sans Lisu	sans	400 500 600 700
+Voces	sans	400
+My Soul	handwriting	400
+Tulpen One	display	400
+Playwrite VN Guides	handwriting	400
+Iosevka Charon Mono	mono	300 300i 400 400i 500 500i 700 700i
+Purple Purse	display	400
+Playwrite IE	handwriting	100 200 300 400
+Tsukimi Rounded	sans	300 400 500 600 700
+Kirang Haerang	display	400
+Noto Serif Lao	serif	100 200 300 400 500 600 700 800 900
+Puppies Play	handwriting	400
+Rubik Storm	display	400
+Jaini	display	400
+Noto Sans Adlam	sans	400 500 600 700
+Noto Sans Cypriot	sans	400
+Akronim	display	400
+Junge	serif	400
+Playwrite ES	handwriting	100 200 300 400
+Love Light	handwriting	400
+UoqMunThenKhung	serif	400
+Cascadia Mono	sans	200 200i 300 300i 400 400i 500 500i 600 600i 700 700i
+Savate	sans	200 200i 300 300i 400 400i 500 500i 600 600i 700 700i 800 800i 900 900i
+Benne	serif	400
+Bitcount Grid Single	display	100 200 300 400 500 600 700 800 900
+Lilex	mono	100 100i 200 200i 300 300i 400 400i 500 500i 600 600i 700 700i
+Redacted Script	display	300 400 700
+Noto Serif Dives Akuru	serif	400
+Miranda Sans	sans	400 400i 500 500i 600 600i 700 700i
+Noto Sans Tifinagh	sans	400
+Sonsie One	display	400
+Yarndings 12	display	400
+Playwrite AU NSW	handwriting	100 200 300 400
+Akt	sans	100 200 300 400 500 600 700 800 900
+Butterfly Kids	handwriting	400
+Dai Banna SIL	serif	300 300i 400 400i 500 500i 600 600i 700 700i
+Edu VIC WA NT Beginner	handwriting	400 500 600 700
+Playwrite HR	handwriting	100 200 300 400
+Trochut	display	400 400i 700
+Playwrite RO	handwriting	100 200 300 400
+Noto Sans Batak	sans	400
+Sassy Frass	handwriting	400
+Noto Sans Tirhuta	sans	400
+Noto Sans Vithkuqi	sans	400 500 600 700
+Noto Serif Dogra	serif	400
+Edu AU VIC WA NT Hand	handwriting	400 500 600 700
+Alumni Sans SC	sans	100 100i 200 200i 300 300i 400 400i 500 500i 600 600i 700 700i 800 800i 900 900i
+Taprom	display	400
+Playwrite DK Uloopet	handwriting	100 200 300 400
+Petemoss	handwriting	400
+Grandiflora One	serif	400
+Noto Sans Balinese	sans	400 500 600 700
+Noto Sans Kaithi	sans	400
+Noto Serif Balinese	serif	400
+Playwrite DK Loopet	handwriting	100 200 300 400
+Splash	handwriting	400
+Playwrite AU SA	handwriting	100 200 300 400
+Elsie Swash Caps	display	400 900
+Noto Sans Shavian	sans	400
+Phetsarath	sans	400 700
+Playwrite FR Moderne Guides	handwriting	400
+Playwrite HU	handwriting	100 200 300 400
+Playwrite BE VLG	handwriting	100 200 300 400
+Ingrid Darling	handwriting	400
+Combo	display	400
+Libertinus Mono	mono	400
+Namdhinggo	serif	400 500 600 700 800
+Noto Sans Multani	sans	400
+Suravaram	serif	400
+Rubik Broken Fax	display	400
+Big Shoulders Inline	display	100 200 300 400 500 600 700 800 900
+Noto Serif Toto	serif	400 500 600 700
+Hibur Mono	mono	400
+Bubbler One	sans	400
+Moirai One	display	400
+Playwrite MX	handwriting	100 200 300 400
+Rubik Marker Hatch	display	400
+Shafarik	display	400
+Snippet	sans	400
+WDXL Lubrifont SC	sans	400
+Tiny5 Duo	display	100 100i 200 200i 300 300i 400 400i 500 500i 600 600i 700 700i 800 800i 900 900i
+Rubik Lines	display	400
+Rubik Maze	display	400
+Edu QLD Beginner	handwriting	400 500 600 700
+Playwrite CZ	handwriting	100 200 300 400
+Noto Traditional Nushu	sans	300 400 500 600 700
+Mingzat	sans	400
+Xmind	sans	100 100i 200 200i 300 300i 400 400i 500 500i 600 600i 700 700i 800 800i 900 900i
+BioRhyme Expanded	serif	200 300 400 700 800
+Asap Sharp	sans	100 100i 200 200i 300 300i 400 400i 500 500i 600 600i 700 700i 800 800i 900 900i
+Uchen	serif	400
+Moulpali	sans	400
+Noto Sans Nabataean	sans	400
+Padyakke Expanded One	serif	400
+Piedra	display	400
+Edu NSW ACT Foundation	handwriting	400 500 600 700
+Karla Tamil Inclined	sans	400 700
+Edu AU VIC WA NT Pre	handwriting	400 500 600 700
+Redaction 70	display	400 400i 700
+Noto Sans Duployan	sans	400 700
+Playwrite CL	handwriting	100 200 300 400
+Noto Sans Syriac	sans	100 200 300 400 500 600 700 800 900
+Noto Sans Wancho	sans	400
+LXGW Marker Gothic	sans	400
+Matangi	sans	300 400 500 600 700 800 900
+Playwrite AU VIC	handwriting	100 200 300 400
+Playwrite SK	handwriting	100 200 300 400
+Caacupe One	display	400
+Allkin	display	400
+Edu AU VIC WA NT Arrows	handwriting	400 500 600 700
+Flavors	display	400
+Noto Sans Egyptian Hieroglyphs	sans	400
+Chokokutai	display	400
+Playwrite DE LA	handwriting	100 200 300 400
+Noto Sans New Tai Lue	sans	400 500 600 700
+Noto Sans Tai Tham	sans	400 500 600 700
+Noto Serif Khitan Small Script	serif	400
+Noto Sans Siddham	sans	400
+Noto Sans Cuneiform	sans	400
+Noto Sans Mayan Numerals	sans	400
+Noto Sans Tagbanwa	sans	400
+Edu NSW ACT Hand Pre	handwriting	400 500 600 700
+Noto Sans Deseret	sans	400
+Playwrite IT Trad	handwriting	100 200 300 400
+Playwrite AT	handwriting	100 100i 200 200i 300 300i 400 400i
+Annapurna SIL	serif	400 700
+Noto Sans Zanabazar Square	sans	400
+Playwrite AU NSW Guides	handwriting	400
+Playwrite TZ	handwriting	100 200 300 400
+Noto Sans Old South Arabian	sans	400
+Noto Sans Inscriptional Parthian	sans	400
+Jersey 10 Charted	display	400
+Noto Sans Limbu	sans	400
+Playpen Sans Deva	handwriting	100 200 300 400 500 600 700 800
+Noto Sans Miao	sans	400
+Noto Sans Rejang	sans	400
+Noto Sans Tamil Supplement	sans	400
+Noto Sans Khudawadi	sans	400
+Noto Sans Masaram Gondi	sans	400
+Playwrite IN Guides	handwriting	400
+Betania Patmos In	handwriting	400
+Playwrite AU QLD Guides	handwriting	400
+Noto Sans Modi	sans	400
+Noto Sans Old Permic	sans	400
+Playwrite AR Guides	handwriting	400
+Zen Loop	display	400 400i
+Workbench	mono	400
+Estonia	handwriting	400
+Playwrite DE VA Guides	handwriting	400
+Playwrite AT Guides	handwriting	400 400i
+Playwrite IT Moderna Guides	handwriting	400
+Playwrite HU Guides	handwriting	400
+Playwrite CZ Guides	handwriting	400
+Playwrite HR Guides	handwriting	400
+Geostar	display	400
+Sirivennela	sans	400
+Noto Sans Old Persian	sans	400
+Noto Sans Cypro Minoan	sans	400
+Karla Tamil Upright	sans	400 700
+Edu AU VIC WA NT Guides	handwriting	400 500 600 700
+Strichpunkt Sans	sans	400 500 600 700 800 900
+Finlandica Headline	sans	100 100i 200 200i 300 300i 400 400i 500 500i 600 600i 700 700i 800 800i 900 900i
+Noto Sans Adlam Unjoined	sans	400 500 600 700
+Playwrite ES Deco	handwriting	100 200 300 400
+Noto Serif NP Hmong	serif	400 500 600 700
+Micro 5 Charted	display	400
+Playwrite BE WAL Guides	handwriting	400
+Betania Patmos	handwriting	400
+Noto Sans Gunjala Gondi	sans	400 500 600 700
+Yarndings 20	display	400
+Noto Sans Elymaic	sans	400
+Noto Sans Nushu	sans	400
+Noto Sans Pau Cin Hau	sans	400

@@ -687,8 +687,9 @@ impl Workspace {
                     root = p;
                 }
                 tab.rev += 1;
+                let fonts = crate::fonts::count();
                 tab.layout.relayout_root(&tab.doc, &root);
-                tab.layout_key = Some((tab.rev, tab.page.clone()));
+                tab.layout_key = Some((tab.rev, tab.page.clone(), fonts));
             }
             Drag::Create { .. } | Drag::Reorder { .. } => {}
         }

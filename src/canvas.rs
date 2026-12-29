@@ -3,7 +3,7 @@
 use crate::doc;
 use crate::draw::{CornerRadius, Painter, Shape, Stroke, StrokeKind};
 use crate::geom::{Color32, Pos2, Rect, Vec2};
-use crate::text::{Align, FontFamily, FontId, Galley};
+use crate::text::{Align, FontId, Galley};
 use serde_json::{Map, Value};
 use std::collections::{HashMap, HashSet};
 use taffy::prelude::*;
@@ -1239,15 +1239,34 @@ pub fn weight(s: &Map<String, Value>) -> u32 {
     }
 }
 
-pub fn family(w: u32) -> FontFamily {
-    let w = match w {
-        0..=450 => 400,
-        451..=550 => 500,
-        551..=650 => 600,
-        651..=800 => 700,
-        _ => 900,
-    };
-    FontFamily::Inter(w)
+pub fn italic(s: &Map<String, Value>) -> bool {
+    matches!(
+        s.get("fontStyle").and_then(|v| v.as_str()),
+        Some("italic" | "oblique")
+    )
+}
+
+/// The font a text layer gets.
+pub fn face(s: &Map<String, Value>) -> crate::fonts::Face {
+    let list = s.get("fontFamily").and_then(|v| v.as_str());
+    crate::fonts::face(list, weight(s), italic(s))
+}
+
+/// The lines under or through a laid-out text (CSS `textDecoration`), from the point it's drawn at.
+pub fn text_lines(s: &Map<String, Value>, g: &Galley) -> Vec<Rect> {
+    let line = s.get("textDecoration").or(s.get("textDecorationLine"));
+    let line = line.and_then(|v| v.as_str()).unwrap_or("");
+    let size = g.font.size;
+    let mut out = vec![];
+    for (word, up) in [("underline", -0.11), ("line-through", 0.27)] {
+        if line.contains(word) {
+            out.extend(g.rows.iter().filter(|r| r.width > 0.0).map(|r| {
+                let min = Pos2::new(r.x, r.baseline - up * size);
+                Rect::from_min_size(min, Vec2::new(r.width, size * 0.065))
+            }));
+        }
+    }
+    out
 }
 
 /// Laid-out text of a Text node at `scale` (canvas zoom), wrapped to `wrap` world units.
@@ -1280,7 +1299,7 @@ pub fn galley(
     // Shaped once at the layer's own size; zooming only scales it, so a pinch never reshapes.
     let g = crate::text::layout(crate::text::Job {
         text: text.to_string(),
-        font: FontId::new(size, family(weight(s))),
+        font: FontId::new(size, face(s)),
         color: col.gamma_multiply(opacity),
         line_height: line,
         letter_spacing: spacing,
@@ -1866,7 +1885,11 @@ fn paint_item(
                     p.rect_filled(bar, 0.0, g.color);
                 }
             } else {
-                p.galley(Pos2::new(x, rect.top()), g);
+                let at = Pos2::new(x, rect.top());
+                for l in text_lines(s, &g) {
+                    p.rect_filled(l.translate(at.to_vec2()), 0.0, g.color);
+                }
+                p.galley(at, g);
             }
         }
         for (key, kind) in [

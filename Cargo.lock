@@ -3955,6 +3955,7 @@ dependencies = [
  "serde_json",
  "taffy",
  "tokio",
+ "ttf-parser",
  "uuid",
 ]
 

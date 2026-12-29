@@ -582,12 +582,12 @@ fn share_page(doc: &Value) -> String {
     let mut kinds = std::collections::HashSet::new();
     for (i, page) in doc["pages"].as_array().into_iter().flatten().enumerate() {
         let id = page["id"].as_str().unwrap_or_default();
-        let layout = crate::render::layout(doc, id);
+        let layout = crate::fonts::settled(|| crate::render::layout(doc, id));
         let frames: String = doc::children(doc, id)
             .iter()
             .filter_map(|root| {
                 let r = crate::render::bounds(&layout, root)?;
-                let svg = crate::render::svg(doc, root)?;
+                let svg = crate::render::svg(doc, root, false)?;
                 Some(format!(
                     "<div class=art style=\"left:{}px;top:{}px\">{svg}</div>",
                     r.min.x, r.min.y
@@ -659,6 +659,14 @@ fn share_page(doc: &Value) -> String {
         include_str!("share.css"),
         crate::render::base64(include_bytes!("../assets/cursor-arrow.png"))
     );
+    let fonts: String = doc["pages"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|p| crate::render::font_css(doc, p["id"].as_str()?))
+        .map(|url| format!("@import url(\"{url}\");"))
+        .collect();
+    let css = fonts + &css;
     // Splice in order so user text containing a marker is never substituted twice.
     let mut out = String::new();
     let mut rest = include_str!("share.html");

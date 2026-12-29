@@ -132,7 +132,7 @@ pub struct Tab {
     pub tool: Tool,
     pub rev: u64,
     pub layout: PageLayout,
-    pub layout_key: Option<(u64, String)>,
+    pub layout_key: Option<(u64, String, u64)>,
     pub undo: Vec<Vec<Value>>,
     pub redo: Vec<Vec<Value>>,
     pub drag: Option<Drag>,
@@ -550,7 +550,7 @@ impl Tab {
     }
 
     pub fn ensure_layout(&mut self) {
-        let key = (self.rev, self.page.clone());
+        let key = (self.rev, self.page.clone(), crate::fonts::count());
         if self.layout_key.as_ref() != Some(&key) {
             self.layout = canvas::layout_page(&self.doc, &self.page);
             self.layout_key = Some(key);
