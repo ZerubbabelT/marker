@@ -443,39 +443,42 @@ fn rrect(r: Rect, c: CornerRadius) -> String {
 }
 
 /// Text as positioned glyphs: the exact x of every character, at its row's baseline.
-pub fn svg_text(pos: Pos2, g: &Galley, color: Color32, extra: &str) -> String {
+pub fn svg_text(pos: Pos2, g: &Galley, extra: &str) -> String {
     let mut out = String::new();
-    let mut line = |row: &text::Row, xs: &[String], s: &str| {
+    let mut line = |row: &text::Row, look: &text::Look, xs: &[String], s: &str| {
+        let font = look.font;
         out += &format!(
             r#"<text x="{}" y="{}" font-family="'{}', sans-serif" font-size="{}" font-weight="{}"{} {} xml:space="preserve"{extra}>{}</text>"#,
             xs.join(" "),
             n(pos.y + row.baseline),
-            esc(g.font.face.family),
-            n(g.font.size),
-            g.font.face.weight,
-            if g.font.face.italic {
+            esc(font.face.family),
+            n(font.size),
+            font.face.weight,
+            if font.face.italic {
                 r#" font-style="italic""#
             } else {
                 ""
             },
-            paint_attr("fill", color),
+            paint_attr("fill", look.color),
             esc(s)
         );
     };
     for row in &g.rows {
         // Characters drawn as one (an emoji's parts) need a <text> of their own: an x for each would split them.
-        let (mut xs, mut run) = (vec![], String::new());
-        for (s, x) in row.clusters() {
-            let x = n(pos.x + row.x + x);
-            if s.chars().nth(1).is_some() {
-                line(row, &[x], &s);
-            } else {
-                xs.push(x);
-                run += &s;
+        for run in g.runs(row) {
+            let (mut xs, mut plain) = (vec![], String::new());
+            for (s, x) in run.clusters() {
+                let x = n(pos.x + row.x + x);
+                if s.chars().nth(1).is_some() {
+                    line(row, run.look, &[x], &s);
+                } else {
+                    xs.push(x);
+                    plain += &s;
+                }
             }
-        }
-        if !xs.is_empty() {
-            line(row, &xs, &run);
+            if !xs.is_empty() {
+                line(row, run.look, &xs, &plain);
+            }
         }
     }
     out
@@ -680,7 +683,7 @@ pub fn shape_svg(
             } else {
                 String::new()
             };
-            *g += &svg_text(*pos, galley, galley.color, &turn);
+            *g += &svg_text(*pos, galley, &turn);
         }
     }
 }

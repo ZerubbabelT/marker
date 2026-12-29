@@ -179,21 +179,24 @@ fn list(ws: &mut Workspace, cx: &mut Context<Workspace>) -> AnyElement {
         return div().into_any_element();
     };
     let tokens = crate::canvas::tokens(&tab.doc);
-    let of = |id: &str| {
-        let s = crate::canvas::resolve(crate::canvas::styles(&tab.doc, id), &tokens);
+    let of = |s: crate::rich::Styles| {
+        let s = crate::canvas::resolve(s, &tokens);
         fonts::pick(
             s.get("fontFamily")
                 .and_then(|v| v.as_str())
                 .unwrap_or("Inter"),
         )
     };
-    let current = tab.selection.as_deref().map(of);
+    let current = tab.selection.as_deref().map(|id| of(tab.shown_styles(id)));
     let mut used: Vec<&'static Family> = vec![];
     for (id, n) in tab.doc["nodes"].as_object().into_iter().flatten() {
         if n["textValue"].is_string() {
-            let f = of(id);
-            if !used.iter().any(|u| u.name == f.name) {
-                used.push(f);
+            let runs = crate::rich::spans(n).into_iter().map(|r| r.styles);
+            let own = runs.filter(|s| s.contains_key("fontFamily"));
+            for f in own.chain([crate::canvas::styles(&tab.doc, id)]).map(of) {
+                if !used.iter().any(|u| u.name == f.name) {
+                    used.push(f);
+                }
             }
         }
     }

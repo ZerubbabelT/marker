@@ -2,8 +2,9 @@
 //! Nodes are CSS boxes; this renders them natively for the subset of CSS the editor writes.
 use crate::doc;
 use crate::draw::{CornerRadius, Painter, Shape, Stroke, StrokeKind};
+use crate::fonts::Face;
 use crate::geom::{Color32, Pos2, Rect, Vec2};
-use crate::text::{Align, FontId, Galley};
+use crate::text::{Align, FontId, Galley, Look};
 use serde_json::{Map, Value};
 use std::collections::{HashMap, HashSet};
 use taffy::prelude::*;
@@ -1246,63 +1247,98 @@ pub fn italic(s: &Map<String, Value>) -> bool {
     )
 }
 
-/// The font a text layer gets.
-pub fn face(s: &Map<String, Value>) -> crate::fonts::Face {
+/// The fonts a text layer is drawn in: its own, and those of its runs.
+pub fn faces(s: &Map<String, Value>, node: &Value, tokens: &Map<String, Value>) -> Vec<Face> {
+    let own = |x: crate::rich::Span| {
+        let mut s = s.clone();
+        s.extend(resolve(x.styles, tokens));
+        face(&s)
+    };
+    crate::rich::spans(node).into_iter().map(own).collect()
+}
+
+/// The font a text gets.
+pub fn face(s: &Map<String, Value>) -> Face {
     let list = s.get("fontFamily").and_then(|v| v.as_str());
     crate::fonts::face(list, weight(s), italic(s))
 }
 
-/// The lines under or through a laid-out text (CSS `textDecoration`), from the point it's drawn at.
-pub fn text_lines(s: &Map<String, Value>, g: &Galley) -> Vec<Rect> {
-    let line = s.get("textDecoration").or(s.get("textDecorationLine"));
-    let line = line.and_then(|v| v.as_str()).unwrap_or("");
-    let size = g.font.size;
+/// The lines under or through a laid-out text (CSS `textDecoration`) and their colors, from the point it's drawn at.
+pub fn text_lines(g: &Galley) -> Vec<(Rect, Color32)> {
     let mut out = vec![];
-    for (word, up) in [("underline", -0.11), ("line-through", 0.27)] {
-        if line.contains(word) {
-            out.extend(g.rows.iter().filter(|r| r.width > 0.0).map(|r| {
-                let min = Pos2::new(r.x, r.baseline - up * size);
-                Rect::from_min_size(min, Vec2::new(r.width, size * 0.065))
-            }));
+    for row in &g.rows {
+        for run in g.runs(row).filter(|r| r.width > 0.0) {
+            let size = run.look.font.size;
+            for (on, up) in [(run.look.underline, -0.11), (run.look.strike, 0.27)] {
+                if on {
+                    let min = Pos2::new(row.x + run.x, row.baseline - up * size);
+                    let line = Rect::from_min_size(min, Vec2::new(run.width, size * 0.065));
+                    out.push((line, run.look.color));
+                }
+            }
         }
     }
     out
 }
 
-/// Laid-out text of a Text node at `scale` (canvas zoom), wrapped to `wrap` world units.
-pub fn galley(
-    s: &Map<String, Value>,
-    text: &str,
-    wrap: f32,
-    scale: f32,
-    tokens: &Map<String, Value>,
-    opacity: f32,
-) -> std::sync::Arc<Galley> {
+/// How text with these styles looks.
+fn look(s: &Map<String, Value>, tokens: &Map<String, Value>, opacity: f32) -> Look {
     let size = s.get("fontSize").and_then(num).unwrap_or(16.0);
-    let line = match s.get("lineHeight") {
-        Some(Value::String(l)) if l.ends_with("px") => num(&Value::String(l.clone())),
-        Some(v) => num(v).map(|m| m * size),
-        None => None,
-    };
-    let spacing = match s.get("letterSpacing") {
-        Some(Value::String(l)) if l.ends_with("em") => {
-            l.trim_end_matches("em").parse::<f32>().unwrap_or(0.0) * size
-        }
-        Some(v) => num(v).unwrap_or(0.0),
-        None => 0.0,
-    };
+    let line = s.get("textDecoration").or(s.get("textDecorationLine"));
+    let line = line.and_then(|v| v.as_str()).unwrap_or("");
     let col = s
         .get("color")
         .and_then(|c| c.as_str())
         .and_then(|c| color(c, tokens))
         .unwrap_or(Color32::BLACK);
-    // Shaped once at the layer's own size; zooming only scales it, so a pinch never reshapes.
-    let g = crate::text::layout(crate::text::Job {
-        text: text.to_string(),
+    Look {
         font: FontId::new(size, face(s)),
         color: col.gamma_multiply(opacity),
-        line_height: line,
-        letter_spacing: spacing,
+        line_height: match s.get("lineHeight") {
+            Some(Value::String(l)) if l.ends_with("px") => num(&Value::String(l.clone())),
+            Some(v) => num(v).map(|m| m * size),
+            None => None,
+        },
+        letter_spacing: match s.get("letterSpacing") {
+            Some(Value::String(l)) if l.ends_with("em") => {
+                l.trim_end_matches("em").parse::<f32>().unwrap_or(0.0) * size
+            }
+            Some(v) => num(v).unwrap_or(0.0),
+            None => 0.0,
+        },
+        underline: line.contains("underline"),
+        strike: line.contains("line-through"),
+    }
+}
+
+/// Laid-out text of a Text node at `scale` (canvas zoom), wrapped to `wrap` world units.
+pub fn galley(
+    s: &Map<String, Value>,
+    node: &Value,
+    wrap: f32,
+    scale: f32,
+    tokens: &Map<String, Value>,
+    opacity: f32,
+) -> std::sync::Arc<Galley> {
+    let text = node["textValue"].as_str().unwrap_or("");
+    let layer = look(s, tokens, opacity);
+    let mut runs = vec![];
+    if node["spans"].is_array() {
+        for run in crate::rich::spans(node) {
+            let mut all = s.clone();
+            all.extend(resolve(run.styles.clone(), tokens));
+            let mut l = look(&all, tokens, opacity);
+            if !run.styles.contains_key("letterSpacing") {
+                l.letter_spacing = layer.letter_spacing; // an `em` is of the text it was set on
+            }
+            runs.push((run.text.len(), l));
+        }
+    }
+    // Shaped once at the layer's own size; zooming only scales it, so a pinch never reshapes.
+    let g = crate::text::layout(crate::text::Job {
+        text: if text.is_empty() { " " } else { text }.to_string(),
+        look: layer,
+        runs: if text.is_empty() { vec![] } else { runs },
         wrap,
         align: match s.get("textAlign").and_then(|v| v.as_str()) {
             Some("center") => Align::Center,
@@ -1426,9 +1462,6 @@ fn layout_root(doc: &Value, kids: &HashMap<String, Vec<String>>, root: &str, out
                     return taffy::compute_leaf_layout(known, style, |_, _| 0.0, |_, _| Size::ZERO);
                 };
                 let s = resolve(styles(doc, id), &tokens);
-                let text = doc["nodes"][id.as_str()]["textValue"]
-                    .as_str()
-                    .unwrap_or("");
                 let baseline = std::cell::Cell::new(0.0);
                 let top = padding(&s)[0];
                 let mut out = taffy::compute_leaf_layout(
@@ -1444,7 +1477,7 @@ fn layout_root(doc: &Value, kids: &HashMap<String, Vec<String>>, root: &str, out
                         };
                         let g = galley(
                             &s,
-                            if text.is_empty() { " " } else { text },
+                            &doc["nodes"][id.as_str()],
                             wrap.max(1.0),
                             1.0,
                             &tokens,
@@ -1862,32 +1895,30 @@ fn paint_item(
         p.extend(path_shapes(it, node, rect, cam.zoom, tokens));
         paint_background_image(&p, s, rect, r, tokens, it.opacity);
         paint_shadows(true);
-        if let Some(text) = doc["nodes"][it.id.as_str()]["textValue"].as_str()
-            && hide_text != Some(it.id.as_str())
-        {
+        if node["textValue"].is_string() && hide_text != Some(it.id.as_str()) {
             let inner = content_box(s, it.rect);
-            let g = galley(s, text, inner.width() + 0.5, cam.zoom, tokens, it.opacity);
+            let g = galley(s, node, inner.width() + 0.5, cam.zoom, tokens, it.opacity);
             let rect = cam.to_screen(inner);
             let x = match g.align {
                 Align::Center => rect.center().x,
                 Align::Max => rect.right(),
                 Align::Min => rect.left(),
             };
-            if g.font.size < LOW_DETAIL_TEXT {
+            if g.look().font.size < LOW_DETAIL_TEXT {
                 // Unreadably small: one bar across each line's x-height instead of glyphs.
-                let k = g.font.size;
+                let k = g.look().font.size;
                 for row in g.rows.iter().filter(|r| r.width > 0.0) {
                     let (x0, y) = (x + row.x, rect.top() + row.baseline);
                     let bar = Rect::from_min_max(
                         Pos2::new(x0, y - k * 0.45),
                         Pos2::new(x0 + row.width, y - k * 0.2),
                     );
-                    p.rect_filled(bar, 0.0, g.color);
+                    p.rect_filled(bar, 0.0, g.look().color);
                 }
             } else {
                 let at = Pos2::new(x, rect.top());
-                for l in text_lines(s, &g) {
-                    p.rect_filled(l.translate(at.to_vec2()), 0.0, g.color);
+                for (l, c) in text_lines(&g) {
+                    p.rect_filled(l.translate(at.to_vec2()), 0.0, c);
                 }
                 p.galley(at, g);
             }

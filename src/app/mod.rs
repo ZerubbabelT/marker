@@ -22,7 +22,9 @@ use crate::{
         edit::{finish_editing, start_editing},
         tab::{Align, Tab, Tool, clip_from_text, clip_text, clipboard},
     },
-    files, server,
+    files,
+    rich::Toggle,
+    server,
 };
 use canvas::CanvasState;
 use gpui_kit::component::{
@@ -65,6 +67,9 @@ actions!(
         AlignBottom,
         SpaceX,
         SpaceY,
+        Bold,
+        Italic,
+        Underline,
         Group,
         FrameSelection,
         Ungroup,
@@ -117,6 +122,9 @@ fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("ctrl-alt-k", CreateComponent, c),
         KeyBinding::new("ctrl-alt-b", DetachInstance, c),
         KeyBinding::new("ctrl-a", SelectAll, c),
+        KeyBinding::new("ctrl-b", Bold, c),
+        KeyBinding::new("ctrl-i", Italic, c),
+        KeyBinding::new("ctrl-u", Underline, c),
         KeyBinding::new("alt-a", AlignLeft, c),
         KeyBinding::new("alt-h", AlignCenterX, c),
         KeyBinding::new("alt-d", AlignRight, c),
@@ -561,6 +569,10 @@ impl Workspace {
         }
     }
 
+    fn toggle_look(&mut self, t: Toggle, cx: &mut Context<Self>) {
+        self.with_tab(cx, |tab, srv| tab.toggle_look(srv, t));
+    }
+
     fn align(&mut self, how: Align, cx: &mut Context<Self>) {
         self.with_tab(cx, |tab, srv| tab.align(srv, how));
     }
@@ -640,6 +652,11 @@ impl Workspace {
             )
             .on_action(
                 cx.listener(|ws, _: &SelectAll, _, cx| ws.with_tab(cx, |t, _| t.select_all())),
+            )
+            .on_action(cx.listener(|ws, _: &Bold, _, cx| ws.toggle_look(Toggle::Bold, cx)))
+            .on_action(cx.listener(|ws, _: &Italic, _, cx| ws.toggle_look(Toggle::Italic, cx)))
+            .on_action(
+                cx.listener(|ws, _: &Underline, _, cx| ws.toggle_look(Toggle::Underline, cx)),
             )
             .on_action(cx.listener(|ws, _: &AlignLeft, _, cx| ws.align(Align::Left, cx)))
             .on_action(cx.listener(|ws, _: &AlignCenterX, _, cx| ws.align(Align::CenterX, cx)))
@@ -737,7 +754,6 @@ impl Workspace {
                         }
                     }
                 });
-                ws.canvas.caret = usize::MAX;
             }))
             .on_action(cx.listener(|ws, _: &NudgeLeft, _, cx| ws.nudge(-1.0, 0.0, cx)))
             .on_action(cx.listener(|ws, _: &NudgeRight, _, cx| ws.nudge(1.0, 0.0, cx)))

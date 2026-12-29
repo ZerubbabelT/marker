@@ -2,7 +2,7 @@
 //! Tools turn into the same JSON-pointer edits the editor sends, so open tabs update live.
 use crate::canvas::PageLayout;
 use crate::geom::{Pos2, Rect, Vec2};
-use crate::{doc, fonts, html, render, server::App};
+use crate::{doc, fonts, html, render, rich, server::App};
 use axum::{
     Json,
     extract::{Path, State},
@@ -278,12 +278,12 @@ pub fn tools() -> Value {
         tool(
             "update_styles",
             "Merge styles into nodes. A null value removes the property.",
-            json!({ "nodeIds": ids, "styles": styles }),
+            json!({ "nodeIds": ids, "styles": styles, "words": { "type": "string", "description": "Style only these words of a Text node" } }),
             &["nodeIds", "styles"]
         ),
         tool(
             "set_text_content",
-            "Set a Text node's text.",
+            "Set a Text node's text. Words that stay keep their own style.",
             json!({ "nodeId": { "type": "string" }, "text": { "type": "string" } }),
             &["nodeId", "text"]
         ),
@@ -303,8 +303,9 @@ pub fn tools() -> Value {
             "write_html",
             "Create nodes from HTML with inline styles (one artboard per top-level element when there is no parentId). \
              Lay out with flexbox (display:flex, gap, padding, flexWrap, flexGrow, width:'100%'), not absolute \
-             positions, so the design reflows when its frame is resized. A text layer has one style: put words that \
-             look different in elements of their own, side by side in a flex row. fontFamily can be any Google font \
+             positions, so the design reflows when its frame is resized. Words in a \
+             sentence can have their own text styles with <span style>, <b>, <i>, <u> or <s>: that stays one text \
+             layer. fontFamily can be any Google font \
              (or one installed here), also italic: pick one that suits the design.",
             json!({ "html": { "type": "string" }, "parentId": { "type": "string" }, "fileName": file_name }),
             &["html", "fileName"]
@@ -424,8 +425,12 @@ fn missing_fonts(d: &Value) -> std::collections::BTreeSet<(String, &'static str)
     let tokens = crate::canvas::tokens(d);
     let nodes = d["nodes"].as_object().into_iter().flatten();
     nodes
-        .filter_map(|(id, _)| {
-            let s = crate::canvas::resolve(crate::canvas::styles(d, id), &tokens);
+        .flat_map(|(id, n)| {
+            let runs = rich::spans(n).into_iter().map(|r| r.styles);
+            runs.chain([crate::canvas::styles(d, id)])
+        })
+        .filter_map(|s| {
+            let s = crate::canvas::resolve(s, &tokens);
             let list = s.get("fontFamily")?.as_str()?;
             let first = list.split(',').next()?.trim().trim_matches(['"', '\'']);
             (fonts::family(first).is_none() && !first.is_empty())
@@ -576,15 +581,25 @@ fn call_text(app: &App, from: u64, name: &str, a: &Value) -> Result<String, Stri
         }
         "update_styles" => {
             let styles = a["styles"].as_object().ok_or("styles must be an object")?;
-            id_list()?.iter().flat_map(|id| styles.iter().map(move |(k, v)| {
+            if let Some(words) = a["words"].as_str().filter(|w| !w.is_empty()) {
+                let mut edits = vec![];
+                for id in id_list()? {
+                    edits.extend(style_words(&d, &id, words, styles)?);
+                }
+                edits
+            } else {
+                id_list()?.iter().flat_map(|id| styles.iter().map(move |(k, v)| {
                 json!({ "type": "add", "path": format!("/nodes/{id}/styles/{}", k.replace('~', "~0").replace('/', "~1")), "value": v })
             })).collect::<Vec<_>>()
+            }
         }
         "set_text_content" => {
             let id = node("nodeId")?;
-            vec![
-                json!({ "type": "add", "path": format!("/nodes/{id}/textValue"), "value": a["text"].as_str().ok_or("text is required")? }),
-            ]
+            let was = &d["nodes"][&id];
+            let (mut now, mut spans) = (was.clone(), rich::spans(was));
+            rich::retext(&mut spans, a["text"].as_str().ok_or("text is required")?);
+            rich::write(&mut now, spans);
+            rich::edits(&id, was, &now)
         }
         "delete_nodes" => id_list()?
             .iter()
@@ -775,6 +790,39 @@ fn call_text(app: &App, from: u64, name: &str, a: &Value) -> Result<String, Stri
     };
     let n = app.apply_synced(file, from, edits);
     Ok(format!("Applied {n} edits"))
+}
+
+/// Edits that style `words`, everywhere they are in text layer `id`.
+fn style_words(
+    d: &Value,
+    id: &str,
+    words: &str,
+    styles: &rich::Styles,
+) -> Result<Vec<Value>, String> {
+    let was = &d["nodes"][id];
+    let text = was["textValue"].as_str().unwrap_or("");
+    if let Some(k) = styles.keys().find(|k| !rich::KEYS.contains(&k.as_str())) {
+        let keys = rich::KEYS.join(", ");
+        return Err(format!("Words can't have {k}, only {keys}"));
+    }
+    let layer = was["styles"].as_object().cloned().unwrap_or_default();
+    let (mut now, mut spans) = (was.clone(), rich::spans(was));
+    let len = words.chars().count();
+    let found: Vec<usize> = text
+        .match_indices(words)
+        .map(|(b, _)| text[..b].chars().count())
+        .collect();
+    if found.is_empty() {
+        return Err(format!("{id} doesn't have the words \"{words}\""));
+    }
+    for at in found {
+        for (k, v) in styles {
+            let v = Some(v.clone()).filter(|v| !v.is_null());
+            rich::style(&mut spans, at..at + len, &layer, k, v);
+        }
+    }
+    rich::write(&mut now, spans);
+    Ok(rich::edits(id, was, &now))
 }
 
 fn merge(into: &mut Value, from: &Value) {

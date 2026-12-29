@@ -7,13 +7,14 @@ use crate::{
     canvas::{self, Cam},
     editor::{
         edit::{
-            DropTarget, create_at, drop_edits, drop_target, finish_editing, layer_handle_at, pick,
-            start_editing,
+            DropTarget, create_at, drop_edits, drop_target, editing_text, finish_editing,
+            layer_handle_at, pick, start_editing, text_index, type_text, word_at,
         },
         fit, fmt_num, is_linked, page_color, snap,
         tab::{Drag, SizeMode, Tab, Tool, size_mode},
         zoom_at,
     },
+    rich::Toggle,
 };
 use gpui_kit::{
     App, Bounds, Context, CursorStyle, DispatchPhase, Entity, Hitbox, HitboxBehavior, IntoElement,
@@ -51,8 +52,6 @@ pub struct CanvasState {
     pub space: bool,
     /// This press took the focus from a field with a typed value, and that's being applied.
     pub committing: bool,
-    /// Caret position (in chars) while editing text in place.
-    pub caret: usize,
     /// Click count of the press in progress (2 = double-click).
     pub press_count: usize,
     /// The file whose camera was fit automatically, and the canvas size it was fit to: refit when the
@@ -69,7 +68,6 @@ impl Default for CanvasState {
             pointer: None,
             modifiers: Modifiers::default(),
             space: false,
-            caret: 0,
             press_count: 0,
             auto_fit: None,
         }
@@ -285,6 +283,8 @@ impl Workspace {
             }
             _ => None,
         };
+        let pointer = self.canvas.pointer;
+        let typing_here = pointer.is_some_and(|p| matches!(text_index(tab, p), Some((_, true))));
         match (handle, tab.tool) {
             (Some((-1, -1) | (1, 1)), _) => CursorStyle::ResizeUpLeftDownRight,
             (Some((1, -1) | (-1, 1)), _) => CursorStyle::ResizeUpRightDownLeft,
@@ -292,6 +292,7 @@ impl Workspace {
             (Some(_), _) => CursorStyle::ResizeUpDown,
             (None, Tool::Frame | Tool::Rect | Tool::Comment | Tool::Pen) => CursorStyle::Crosshair,
             (None, Tool::Text) => CursorStyle::IBeam,
+            _ if typing_here => CursorStyle::IBeam,
             _ => super::cursor::arrow(),
         }
     }
@@ -336,7 +337,38 @@ impl Workspace {
             }
             self.canvas.press = None;
         }
+        if e.button == MouseButton::Left && !self.canvas.space {
+            self.mark_text(p, e.click_count, e.modifiers.shift);
+        }
         cx.notify();
+    }
+
+    /// A press in the text being edited: the caret, or a selection when it's dragged or clicked again.
+    fn mark_text(&mut self, p: Pos2, count: usize, extend: bool) {
+        let Some(tab) = self.tab_mut() else { return };
+        let Some((i, true)) = text_index(tab, p) else {
+            return;
+        };
+        let ed = tab.editing.as_mut().unwrap();
+        let text = tab.doc["nodes"][&ed.id]["textValue"].as_str().unwrap_or("");
+        let chars: Vec<char> = text.chars().collect();
+        let (anchor, caret) = match count {
+            0 | 1 if extend => (ed.anchor, i),
+            0 | 1 => (i, i),
+            2 => {
+                let word = word_at(&chars, i);
+                (word.start, word.end)
+            }
+            _ => (0, chars.len()),
+        };
+        (ed.anchor, ed.caret) = (anchor, caret);
+        if count < 2 {
+            tab.drag = Some(Drag::Text);
+        }
+        // Not a click: that would pick a layer.
+        if let Some(press) = &mut self.canvas.press {
+            press.dragging = true;
+        }
     }
 
     pub fn canvas_move(&mut self, e: &MouseMoveEvent, cx: &mut Context<Self>) {
@@ -552,6 +584,12 @@ impl Workspace {
                 }
             }
             Drag::PathPoint { .. } => {}
+            Drag::Text => {
+                let i = text_index(tab, p);
+                if let Some((ed, (i, _))) = tab.editing.as_mut().zip(i) {
+                    ed.caret = i;
+                }
+            }
             Drag::Pan => {
                 if let Some(c) = &mut tab.cam {
                     c.origin += delta;
@@ -851,7 +889,11 @@ impl Workspace {
                 }
                 _ => {}
             }
-            self.caret_to_end();
+            // The caret goes where the click was.
+            if let Some((i, true)) = text_index(tab, p) {
+                let ed = tab.editing.as_mut().unwrap();
+                (ed.anchor, ed.caret) = (i, i);
+            }
             return;
         }
         match tab.tool {
@@ -898,17 +940,9 @@ impl Workspace {
                 let id = tab.create(&srv, &parent, "Text", "Text", styles, Some(""));
                 start_editing(tab, &id);
                 tab.tool = Tool::Select;
-                self.canvas.caret = 0;
             }
             Tool::Hand | Tool::Comment | Tool::Pen => {}
         }
-    }
-
-    fn caret_to_end(&mut self) {
-        self.canvas.caret = self
-            .tab()
-            .and_then(|t| t.editing.as_ref())
-            .map_or(0, |e| e.buf.chars().count());
     }
 
     pub fn canvas_scroll(&mut self, e: &ScrollEvent, cx: &mut Context<Self>) {
@@ -943,62 +977,126 @@ impl Workspace {
     /// Keys while a text layer is edited in place. Returns false for keys it leaves to the app.
     pub fn edit_key(&mut self, e: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
         let srv = self.server.clone();
-        let mut caret = self.canvas.caret;
         let Some(tab) = self.tab_mut() else {
             return false;
         };
-        let Some(ed) = &mut tab.editing else {
+        let Some(ed) = &tab.editing else {
             return false;
         };
-        let ks = &e.keystroke;
-        let mut chars: Vec<char> = ed.buf.chars().collect();
-        caret = caret.min(chars.len());
-        let m = ks.modifiers;
+        let text = &tab.doc["nodes"][&ed.id]["textValue"];
+        let chars: Vec<char> = text.as_str().unwrap_or("").chars().collect();
+        let caret = ed.caret.min(chars.len());
+        // An agent may have made the text shorter.
+        let marked =
+            ed.anchor.min(ed.caret).min(chars.len())..ed.anchor.max(ed.caret).min(chars.len());
+        let (ks, m) = (&e.keystroke, e.keystroke.modifiers);
+        let by_word = cmd(&m);
+        let back = || match by_word {
+            true => {
+                let blank = chars[..caret]
+                    .iter()
+                    .rev()
+                    .take_while(|c| c.is_whitespace());
+                word_at(&chars, caret - blank.count())
+                    .start
+                    .min(caret.saturating_sub(1))
+            }
+            false => caret.saturating_sub(1),
+        };
+        let on = || match by_word {
+            true => {
+                let blank = chars[caret..].iter().take_while(|c| c.is_whitespace());
+                word_at(&chars, caret + blank.count() + 1)
+                    .end
+                    .max(caret + 1)
+            }
+            false => caret + 1,
+        };
+        // Up and down keep the caret's place across; past the first or last line, they go to its end.
+        let row = |down: bool| {
+            let Some((_, g)) = editing_text(tab) else {
+                return caret;
+            };
+            let (at, h) = g.caret(caret);
+            let y = at.y + if down { h + 1.0 } else { -1.0 };
+            match () {
+                _ if y < 0.0 => 0,
+                _ if y >= g.size().y => chars.len(),
+                _ => g.index_at(Pos2::new(at.x, y)),
+            }
+        };
+        let to = match ks.key.as_str() {
+            "left" if !marked.is_empty() && !m.shift => Some(marked.start),
+            "right" if !marked.is_empty() && !m.shift => Some(marked.end),
+            "left" => Some(back()),
+            "right" => Some(on().min(chars.len())),
+            "up" => Some(row(false)),
+            "down" => Some(row(true)),
+            "home" if by_word => Some(0),
+            "end" if by_word => Some(chars.len()),
+            "home" => {
+                let line = chars[..caret].iter().rev().take_while(|c| **c != '\n');
+                Some(caret - line.count())
+            }
+            "end" => {
+                let line = chars[caret..].iter().take_while(|c| **c != '\n');
+                Some(caret + line.count())
+            }
+            _ => None,
+        };
+        if let Some(to) = to {
+            let ed = tab.editing.as_mut().unwrap();
+            ed.caret = to;
+            if !m.shift {
+                ed.anchor = to;
+            }
+            cx.notify();
+            return true;
+        }
+        let looks = [
+            ("b", Toggle::Bold),
+            ("i", Toggle::Italic),
+            ("u", Toggle::Underline),
+        ];
         match ks.key.as_str() {
-            "escape" => {
-                finish_editing(tab, &srv);
-                cx.notify();
-                return true;
+            "escape" => finish_editing(tab, &srv),
+            "backspace" if marked.is_empty() => {
+                let from = back();
+                type_text(tab, from..caret, "");
             }
-            "backspace" if caret > 0 => {
-                caret -= 1;
-                chars.remove(caret);
+            "delete" if marked.is_empty() => {
+                let to = on().min(chars.len());
+                type_text(tab, caret..to, "");
             }
-            "delete" if caret < chars.len() => {
-                chars.remove(caret);
+            "backspace" | "delete" => type_text(tab, marked, ""),
+            "enter" => type_text(tab, marked, "\n"),
+            "a" if cmd(&m) => {
+                let ed = tab.editing.as_mut().unwrap();
+                (ed.anchor, ed.caret) = (0, chars.len());
             }
-            "left" => caret = caret.saturating_sub(1),
-            "right" => caret = (caret + 1).min(chars.len()),
-            "home" => caret = 0,
-            "end" => caret = chars.len(),
-            "enter" => {
-                chars.insert(caret, '\n');
-                caret += 1;
+            k @ ("c" | "x") if cmd(&m) => {
+                if !marked.is_empty() {
+                    let text: String = chars[marked.clone()].iter().collect();
+                    cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(text));
+                    if k == "x" {
+                        type_text(tab, marked, "");
+                    }
+                }
             }
-            "a" if cmd(&m) => caret = chars.len(),
             "v" if cmd(&m) => {
                 if let Some(t) = cx.read_from_clipboard().and_then(|c| c.text()) {
-                    for ch in t.chars() {
-                        chars.insert(caret, ch);
-                        caret += 1;
-                    }
+                    type_text(tab, marked, &t.replace("\r\n", "\n"));
                 }
             }
+            k if cmd(&m) && looks.iter().any(|l| l.0 == k) => {
+                let look = looks.iter().find(|l| l.0 == k).unwrap().1;
+                tab.toggle_look(&srv, look);
+            }
             _ => match &ks.key_char {
-                Some(s) if !m.control && !m.platform && !m.function => {
-                    for ch in s.chars() {
-                        chars.insert(caret, ch);
-                        caret += 1;
-                    }
-                }
+                Some(s) if !m.control && !m.platform && !m.function => type_text(tab, marked, s),
                 _ => return !cmd(&m),
             },
         }
-        ed.buf = chars.into_iter().collect();
-        let (id, buf) = (ed.id.clone(), ed.buf.clone());
-        tab.doc["nodes"][id.as_str()]["textValue"] = json!(buf);
-        tab.rev += 1;
-        self.canvas.caret = caret;
         cx.notify();
         true
     }
@@ -1011,7 +1109,6 @@ impl Workspace {
         let world = self.canvas.pointer.map(|p| sc.world(p));
         let page = page_color(tab);
         let alt = self.canvas.modifiers.alt;
-        let caret = self.canvas.caret;
         let painter = &Painter::new(rect);
         {
             painter.rect_filled(rect, 0.0, page);
@@ -1035,9 +1132,7 @@ impl Workspace {
             }
             overlays(painter, tab, sc, world, alt);
             super::comments::paint_pins(painter, tab, sc);
-            if let Some(e) = &tab.editing {
-                caret_line(painter, tab, sc, &e.id, &e.buf, caret);
-            }
+            caret_line(painter, tab, sc);
         }
         painter.take()
     }
@@ -1083,35 +1178,26 @@ fn canvas_events(entity: &Entity<Workspace>, hitbox: &Hitbox, window: &mut Windo
     });
 }
 
-/// The caret of in-place text editing, from the same galley the canvas drew.
-fn caret_line(painter: &Painter, tab: &Tab, sc: Cam, id: &str, buf: &str, caret: usize) {
-    let (Some(r), Some(s)) = (tab.layout.rect(id), tab.layout.styles(id)) else {
+/// The caret and selection of in-place text editing, from the same galley the canvas drew.
+fn caret_line(painter: &Painter, tab: &Tab, sc: Cam) {
+    let Some((ed, (at, g))) = tab.editing.as_ref().zip(editing_text(tab)) else {
         return;
     };
-    let tokens = canvas::tokens(&tab.doc);
-    let wrap = if size_mode(s.get("width")) == SizeMode::Fit {
-        f32::INFINITY
-    } else {
-        canvas::content_box(s, r).width() + 0.5
-    };
-    let g = canvas::galley(s, buf, wrap, sc.zoom, &tokens, 1.0);
-    let sr = sc.to_screen(r);
-    let inner = sc.to_screen(canvas::content_box(s, r));
-    let x = match g.align {
-        crate::text::Align::Center => inner.center().x,
-        crate::text::Align::Max => inner.right(),
-        crate::text::Align::Min => inner.left(),
-    };
-    let (c, h) = g.caret(caret);
-    let top = Pos2::new(x, inner.top()) + c.to_vec2();
+    for r in g.marked(ed.marked()) {
+        painter.rect_filled(r.translate(at.to_vec2()), 0.0, ACCENT.gamma_multiply(0.3));
+    }
+    let (c, h) = g.caret(ed.caret);
+    let top = at + c.to_vec2();
     let h = h.max(12.0 * sc.zoom);
     painter.line_segment([top, top + Vec2::new(0.0, h)], Stroke::new(1.5, ACCENT));
-    painter.rect_stroke(
-        sr,
-        0.0,
-        Stroke::new(1.0, ACCENT.gamma_multiply(0.6)),
-        StrokeKind::Outside,
-    );
+    if let Some(r) = tab.layout.rect(&ed.id) {
+        painter.rect_stroke(
+            sc.to_screen(r),
+            0.0,
+            Stroke::new(1.0, ACCENT.gamma_multiply(0.6)),
+            StrokeKind::Outside,
+        );
+    }
 }
 
 /// Selection, hover, handles, size badge, marquee, drop targets, guides, measurements and cursors.

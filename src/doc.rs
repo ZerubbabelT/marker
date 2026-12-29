@@ -1,5 +1,6 @@
 //! The document model: a flat `nodes` map plus `nodeRelationships`
 //! (childId -> parentId + "\0" + fractional sortKey), edited with JSON-pointer ops.
+use crate::rich;
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
 
@@ -415,6 +416,7 @@ pub fn remove_node_edits(doc: &Value, id: &str) -> Vec<Value> {
 /// Instance fields that can be overridden: text, fill, visibility, lock.
 pub const OVERRIDABLE: &[&str] = &[
     "textValue",
+    "spans",
     "isVisible",
     "isLocked",
     "styles/background",
@@ -659,10 +661,14 @@ pub fn css(styles: &Map<String, Value>) -> String {
 /// Render a node subtree as HTML. Nodes are CSS boxes, so this is close to what the editor shows.
 pub fn to_html(doc: &Value, id: &str) -> String {
     let n = &doc["nodes"][id];
-    let empty = Map::new();
-    let style = css(n["styles"].as_object().unwrap_or(&empty));
+    let (layer, spans) = rich::for_html(n);
+    let style = css(&layer);
+    let words = || {
+        let attrs = |s: &Map<String, Value>| format!(r#" style="{}""#, escape(&css(s)));
+        rich::markup(&spans, attrs, |t| escape(t).replace('\n', "<br>"))
+    };
     let inner: String = match (n["textValue"].as_str(), path_svg(n, false)) {
-        (Some(t), _) => escape(t).replace('\n', "<br>"),
+        (Some(_), _) => words(),
         (_, Some(svg)) => svg,
         _ => children(doc, id).iter().map(|c| to_html(doc, c)).collect(),
     };
@@ -692,26 +698,24 @@ pub fn path_svg(n: &Value, jsx: bool) -> Option<String> {
 pub fn to_jsx(doc: &Value, id: &str, depth: usize) -> String {
     let n = &doc["nodes"][id];
     let pad = "  ".repeat(depth);
-    let style: Vec<String> = n["styles"]
-        .as_object()
-        .map(sorted)
-        .into_iter()
-        .flatten()
-        .filter(|(_, v)| !v.is_null())
-        .map(|(k, v)| format!("{k}: {v}"))
-        .collect();
-    let attrs = if style.is_empty() {
-        String::new()
-    } else {
-        format!(" style={{{{ {} }}}}", style.join(", "))
+    let attrs = |s: &Map<String, Value>| {
+        let style = sorted(s).into_iter().filter(|(_, v)| !v.is_null());
+        let style: Vec<String> = style.map(|(k, v)| format!("{k}: {v}")).collect();
+        match style.is_empty() {
+            true => String::new(),
+            false => format!(" style={{{{ {} }}}}", style.join(", ")),
+        }
     };
+    let (layer, spans) = rich::for_html(n);
+    let words = format!("{pad}  {}", rich::markup(&spans, attrs, jsx_text));
+    let attrs = attrs(&layer);
     let tag = if n["textValue"].is_string() {
         "p"
     } else {
         "div"
     };
     let inner: Vec<String> = match n["textValue"].as_str() {
-        Some(t) => vec![format!("{pad}  {}", jsx_text(t))],
+        Some(_) => vec![words],
         None if let Some(svg) = path_svg(n, true) => vec![format!("{pad}  {svg}")],
         None => children(doc, id)
             .iter()
