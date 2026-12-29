@@ -407,22 +407,28 @@ pub fn to_react(d: &Value, id: &str) -> String {
 fn jsx(d: &Value, id: &str, depth: usize, root: bool) -> String {
     let n = &d["nodes"][id];
     let pad = "  ".repeat(depth);
-    let (cls, rest) = classes(n["styles"].as_object().unwrap_or(&Map::new()), root);
-    let mut attrs = String::new();
-    if !cls.is_empty() {
-        attrs += &format!(" className=\"{}\"", cls.join(" "));
-    }
-    if !rest.is_empty() {
-        let style: Vec<String> = rest.iter().map(|(k, v)| format!("{k}: {v}")).collect();
-        attrs += &format!(" style={{{{ {} }}}}", style.join(", "));
-    }
+    let attrs = |s: &Map<String, Value>, root: bool| {
+        let (cls, rest) = classes(s, root);
+        let mut attrs = String::new();
+        if !cls.is_empty() {
+            attrs += &format!(" className=\"{}\"", cls.join(" "));
+        }
+        if !rest.is_empty() {
+            let style: Vec<String> = rest.iter().map(|(k, v)| format!("{k}: {v}")).collect();
+            attrs += &format!(" style={{{{ {} }}}}", style.join(", "));
+        }
+        attrs
+    };
+    let (layer, spans) = crate::rich::for_html(n);
+    let words = crate::rich::markup(&spans, |s| attrs(s, false), doc::jsx_text);
+    let attrs = attrs(&layer, root);
     let tag = if n["textValue"].is_string() {
         "p"
     } else {
         "div"
     };
     let inner: Vec<String> = match n["textValue"].as_str() {
-        Some(t) => vec![format!("{pad}  {}", doc::jsx_text(t))],
+        Some(_) => vec![format!("{pad}  {words}")],
         None if let Some(svg) = doc::path_svg(n, true) => vec![format!("{pad}  {svg}")],
         None => doc::children(d, id)
             .iter()

@@ -1,9 +1,10 @@
 //! One open file: its doc, selection, camera, undo stack, and the edit operations on it.
+use super::edit::word_at;
 use super::*;
 use crate::geom::{Pos2, Rect, Vec2};
 use crate::{
     canvas::{self, Cam, PageLayout},
-    doc, server,
+    doc, rich, server,
 };
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet};
@@ -51,6 +52,8 @@ pub enum Align {
 
 pub enum Drag {
     Pan,
+    /// Selecting in the text being edited.
+    Text,
     /// Move artboards / absolute elements (several at once when multi-selected).
     /// `bounds` is their union at the start; `others` what they snap to.
     Move {
@@ -97,8 +100,17 @@ pub enum Drag {
 
 pub struct TextEditing {
     pub id: String,
-    pub buf: String,
     pub orig: Value,
+    /// Where the selection started and where the caret is, in characters.
+    pub anchor: usize,
+    pub caret: usize,
+}
+
+impl TextEditing {
+    /// The selected characters.
+    pub fn marked(&self) -> std::ops::Range<usize> {
+        self.anchor.min(self.caret)..self.anchor.max(self.caret)
+    }
 }
 
 /// One open file.
@@ -540,6 +552,10 @@ impl Tab {
     }
 
     pub fn set_style(&mut self, srv: &server::App, id: &str, key: &str, value: Option<Value>) {
+        if self.is_text(id) && rich::KEYS.contains(&key) {
+            let marked = self.editing.as_ref().map_or(0..0, |e| e.marked());
+            return self.set_text_style(srv, &[id.to_string()], marked, key, value);
+        }
         let path = format!("/nodes/{id}/styles/{key}");
         let edit = match value {
             Some(v) => json!({ "type": "add", "path": path, "value": v }),
@@ -547,6 +563,86 @@ impl Tab {
             None => return,
         };
         self.commit(srv, vec![edit]);
+    }
+
+    /// Styles the characters in `marked` of the text being edited, or whole layers if that's nothing.
+    fn set_text_style(
+        &mut self,
+        srv: &server::App,
+        ids: &[String],
+        marked: std::ops::Range<usize>,
+        key: &str,
+        value: Option<Value>,
+    ) {
+        let mut edits = vec![];
+        for id in ids {
+            let was = &self.doc["nodes"][id.as_str()];
+            let mut now = was.clone();
+            let mut spans = rich::spans(was);
+            let all = 0..rich::text(&spans).chars().count();
+            if marked.is_empty() || marked == all || key == "lineHeight" {
+                rich::style(&mut spans, all, &Default::default(), key, None);
+                match &value {
+                    Some(v) => now["styles"][key] = v.clone(),
+                    None => {
+                        now["styles"].as_object_mut().map(|s| s.remove(key));
+                    }
+                }
+            } else {
+                let layer = was["styles"].as_object().cloned().unwrap_or_default();
+                rich::style(&mut spans, marked.clone(), &layer, key, value.clone());
+            }
+            rich::write(&mut now, spans);
+            if self.editing.as_ref().is_some_and(|e| e.id == *id) {
+                // Saved with the typing.
+                self.doc["nodes"][id.as_str()] = now;
+                self.rev += 1;
+            } else {
+                edits.extend(rich::edits(id, was, &now));
+            }
+        }
+        self.commit(srv, edits);
+    }
+
+    /// Bold, italic or a line, on or off: for the selected characters or the word at the caret while a text is
+    /// edited, else for the selected text layers.
+    pub fn toggle_look(&mut self, srv: &server::App, t: rich::Toggle) {
+        let (ids, marked) = match &self.editing {
+            Some(e) => {
+                let mut marked = e.marked();
+                if marked.is_empty() {
+                    let text = rich::text(&rich::spans(&self.doc["nodes"][&e.id]));
+                    marked = word_at(&text.chars().collect::<Vec<_>>(), e.caret);
+                }
+                (vec![e.id.clone()], marked)
+            }
+            None => {
+                let texts = self.selected().into_iter().filter(|id| self.is_text(id));
+                (texts.collect(), 0..0)
+            }
+        };
+        let Some(first) = ids.first() else { return };
+        let (key, value) = rich::toggled(&self.text_styles(first, marked.start), t);
+        if self.editing.is_none() || !marked.is_empty() {
+            self.set_text_style(srv, &ids, marked, key, value);
+        }
+    }
+
+    /// A text layer's styles as they are at character `at`.
+    fn text_styles(&self, id: &str, at: usize) -> rich::Styles {
+        let mut s = canvas::styles(&self.doc, id);
+        s.extend(rich::styles_at(&rich::spans(&self.doc["nodes"][id]), at));
+        s
+    }
+
+    /// The styles to show for `id`: those of the selected characters while it's edited.
+    pub fn shown_styles(&self, id: &str) -> rich::Styles {
+        match &self.editing {
+            Some(e) if e.id == id && !e.marked().is_empty() => {
+                self.text_styles(id, e.marked().start)
+            }
+            _ => canvas::styles(&self.doc, id),
+        }
     }
 
     pub fn ensure_layout(&mut self) {
@@ -1031,6 +1127,13 @@ impl Tab {
             for (k, v) in n["styles"].as_object().into_iter().flatten() {
                 if let Some(s) = renamed(v) {
                     edits.push(json!({ "type": "add", "path": format!("/nodes/{id}/styles/{k}"), "value": s }));
+                }
+            }
+            for (i, run) in n["spans"].as_array().into_iter().flatten().enumerate() {
+                for (k, v) in run["styles"].as_object().into_iter().flatten() {
+                    if let Some(s) = renamed(v) {
+                        edits.push(json!({ "type": "add", "path": format!("/nodes/{id}/spans/{i}/styles/{k}"), "value": s }));
+                    }
                 }
             }
         }

@@ -1,9 +1,10 @@
 //! A small HTML reader for MCP `write_html` and pasting HTML: elements with inline `style`, text and `<img>`
 //! become nodes. Not a browser: no style sheets or scripts, and only the common entities.
 use crate::doc;
+use crate::rich::{self, Span, Styles};
 use serde_json::{Map, Value, json};
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Html {
     El {
         tag: String,
@@ -217,11 +218,24 @@ fn attr<'a>(attrs: &'a [(String, String)], name: &str) -> Option<&'a str> {
         .map(|(_, v)| v.as_str())
 }
 
-/// Whether anything in here has styles of its own.
-fn styled(kids: &[Html], styles_of: StylesOf) -> bool {
+/// Whether anything in here is more than words in another style: a box of its own, or a layer with a name.
+fn boxed(kids: &[Html], styles_of: StylesOf) -> bool {
+    let text = |k: &String| INHERITED.contains(&k.as_str());
     kids.iter().any(|k| {
-        matches!(k, Html::El { attrs, kids, .. } if !styles_of(attrs).is_empty() || styled(kids, styles_of))
+        matches!(k, Html::El { attrs, kids, .. } if attr(attrs, "data-label").is_some()
+            || !styles_of(attrs).keys().all(text) || boxed(kids, styles_of))
     })
+}
+
+/// What an element's tag alone does to its text.
+fn tag_style(tag: &str) -> Option<(&'static str, Value)> {
+    match tag {
+        "b" | "strong" => Some(("fontWeight", json!(700))),
+        "i" | "em" => Some(("fontStyle", json!("italic"))),
+        "u" => Some(("textDecoration", json!("underline"))),
+        "s" => Some(("textDecoration", json!("line-through"))),
+        _ => None,
+    }
 }
 
 fn is_blank(h: &Html) -> bool {
@@ -236,7 +250,7 @@ fn is_flex(s: &Map<String, Value>) -> bool {
 }
 
 /// How a browser lays out what our boxes have no word for: `inline-flex`, a button's centred label, and
-/// styled inline elements side by side (a big "$9", then a small "/month"), which become a row of texts.
+/// inline boxes side by side (a badge, then a name), which become a row.
 fn flex_like_a_browser(
     tag: &str,
     kids: &[Html],
@@ -257,12 +271,15 @@ fn flex_like_a_browser(
         }
         s.entry("textAlign").or_insert(json!("center"));
     }
-    // ponytail: words styled inside a sentence stay one layer in one style, as splitting would break its lines;
-    // needs text layers with several styles.
+    // ponytail: a box inside a sentence keeps only its text styles, as splitting would break the sentence's lines.
     let only_elements = kids
         .iter()
         .all(|k| is_blank(k) || matches!(k, Html::El { .. }));
-    if is_flex(s) || inline_text(kids).is_none() || !only_elements || !styled(kids, styles_of) {
+    if is_flex(s)
+        || inline_text(kids, styles_of).is_none()
+        || !only_elements
+        || !boxed(kids, styles_of)
+    {
         return;
     }
     let blocks = kids.iter().any(|k| {
@@ -300,24 +317,70 @@ fn flex_like_a_browser(
 }
 
 /// Text of an element whose content is only text and inline elements, with whitespace collapsed like HTML.
-fn inline_text(kids: &[Html]) -> Option<String> {
+/// Each run comes with the styles its elements give it.
+fn inline_text(kids: &[Html], styles_of: StylesOf) -> Option<Vec<Span>> {
     const BR: char = '\u{b}'; // so it isn't collapsed with the source's own line breaks
-    fn raw(kids: &[Html], s: &mut String) -> Option<()> {
+    fn raw(kids: &[Html], styles: &Styles, of: StylesOf, out: &mut Vec<Span>) -> Option<()> {
         for k in kids {
-            match k {
-                Html::Text(t) => s.push_str(t),
-                Html::El { tag, .. } if tag == "br" => s.push(BR),
-                Html::El { tag, kids, .. } if INLINE.contains(&tag.as_str()) => raw(kids, s)?,
+            let text = match k {
+                Html::Text(t) => t.clone(),
+                Html::El { tag, .. } if tag == "br" => BR.into(),
+                Html::El { tag, attrs, kids } if INLINE.contains(&tag.as_str()) => {
+                    let mut own = of(attrs);
+                    if let Some((k, v)) = tag_style(tag) {
+                        own.entry(k).or_insert(v);
+                    }
+                    // Lines add up: crossed out inside underlined is both.
+                    let line = |s: &Styles| Some(s.get("textDecoration")?.as_str()?.to_string());
+                    if let (Some(a), Some(b)) = (line(styles), line(&own))
+                        && b != "none"
+                        && !a.contains(&b)
+                    {
+                        own.insert("textDecoration".into(), json!(format!("{a} {b}")));
+                    }
+                    let mut all = styles.clone();
+                    all.extend(own);
+                    raw(kids, &all, of, out)?;
+                    continue;
+                }
                 Html::El { .. } => return None,
-            }
+            };
+            out.push(Span {
+                text,
+                styles: styles.clone(),
+            });
         }
         Some(())
     }
-    let mut s = String::new();
-    raw(kids, &mut s)?;
-    let line = |l: &str| l.split_whitespace().collect::<Vec<_>>().join(" ");
-    let lines: Vec<String> = s.split(BR).map(line).collect();
-    Some(lines.join("\n").trim().to_string())
+    let mut spans = vec![];
+    raw(kids, &Styles::new(), styles_of, &mut spans)?;
+    // A space counts once there's a word after it in the same line; it belongs where it was written.
+    let (mut out, mut space, mut start) = (vec![String::new(); spans.len()], None, true);
+    let mut breaks = 0;
+    for (i, s) in spans.iter().enumerate() {
+        for c in s.text.chars() {
+            if c == BR {
+                (space, start, breaks) = (None, true, breaks + 1);
+            } else if c.is_whitespace() {
+                if !start && space.is_none() {
+                    space = Some(i);
+                }
+            } else {
+                if let Some(at) = space.take() {
+                    out[at].push(' ');
+                }
+                // Not before the first word.
+                if out.iter().any(|o| !o.is_empty()) {
+                    out[i].extend(std::iter::repeat_n('\n', breaks));
+                }
+                (start, breaks) = (false, 0);
+                out[i].push(c);
+            }
+        }
+    }
+    let spans = spans.into_iter().zip(out);
+    let spans = spans.map(|(s, text)| Span { text, ..s });
+    Some(spans.filter(|s| !s.text.is_empty()).collect())
 }
 
 /// Edits that add `html` under `parent`, appended after its last child. `styles_of` turns an element's attributes into
@@ -357,28 +420,26 @@ fn build(
     styles_of: StylesOf,
     edits: &mut Vec<Value>,
 ) -> Option<String> {
-    let (tag, attrs, kids, mut text) = match h {
+    let (tag, attrs, kids, mut spans) = match h {
         Html::Text(t) => {
             let t = t.split_whitespace().collect::<Vec<_>>().join(" ");
-            ("", &[][..], &[][..], Some(t).filter(|t| !t.is_empty())?)
+            let one = |text| Span {
+                text,
+                ..Default::default()
+            };
+            let t = Some(t).filter(|t| !t.is_empty())?;
+            ("", &[][..], &[][..], vec![one(t)])
         }
         Html::El { tag, .. } if tag == "br" => return None,
         Html::El { tag, attrs, kids } => (
             tag.as_str(),
             &attrs[..],
             &kids[..],
-            inline_text(kids).unwrap_or_default(),
+            inline_text(kids, styles_of).unwrap_or_default(),
         ),
     };
     let mut styles = styles_of(attrs);
-    let own = match tag {
-        "b" | "strong" => Some(("fontWeight", json!(700))),
-        "i" | "em" => Some(("fontStyle", json!("italic"))),
-        "u" => Some(("textDecoration", json!("underline"))),
-        "s" => Some(("textDecoration", json!("line-through"))),
-        _ => None,
-    };
-    if let Some((k, v)) = own {
+    if let Some((k, v)) = tag_style(tag) {
         styles.entry(k).or_insert(v);
     }
     flex_like_a_browser(tag, kids, &mut styles, inherit.get("textAlign"), styles_of);
@@ -386,7 +447,7 @@ fn build(
     let id = new_id();
     node["id"] = json!(id);
     let is_text =
-        !matches!(h, Html::El { .. }) || (tag != "img" && !text.is_empty() && !is_flex(&styles));
+        !matches!(h, Html::El { .. }) || (tag != "img" && !spans.is_empty() && !is_flex(&styles));
     if tag == "img" {
         let src = attr(attrs, "src").unwrap_or("");
         styles.insert("backgroundImage".into(), json!(format!("url({src})")));
@@ -411,17 +472,31 @@ fn build(
         for (k, v) in inherit {
             styles.entry(k.clone()).or_insert(v.clone());
         }
-        match styles
-            .remove("textTransform")
-            .as_ref()
-            .and_then(|v| v.as_str())
-        {
-            Some("uppercase") => text = text.to_uppercase(),
-            Some("lowercase") => text = text.to_lowercase(),
-            _ => {}
+        let case = styles.remove("textTransform");
+        for s in &mut spans {
+            let own = s.styles.remove("textTransform");
+            match own.as_ref().or(case.as_ref()).and_then(|v| v.as_str()) {
+                Some("uppercase") => s.text = s.text.to_uppercase(),
+                Some("lowercase") => s.text = s.text.to_lowercase(),
+                _ => {}
+            }
+            // "1.5em" and "80%" are of the text around it.
+            let size = s.styles.get("fontSize").and_then(|v| v.as_str());
+            let times = size.and_then(|v| {
+                let em = v.strip_suffix("em").and_then(|n| n.parse::<f64>().ok());
+                em.or_else(|| Some(v.strip_suffix('%')?.parse::<f64>().ok()? / 100.0))
+            });
+            if let Some(times) = times {
+                let around = styles.get("fontSize").and_then(crate::canvas::num);
+                let px = times * f64::from(around.unwrap_or(16.0));
+                s.styles.insert("fontSize".into(), json!(px));
+            }
+            s.styles.retain(|k, v| {
+                rich::KEYS.contains(&k.as_str()) && styles.get(k.as_str()) != Some(v)
+            });
         }
         node["component"] = json!("Text");
-        node["textValue"] = json!(text);
+        rich::write(&mut node, std::mem::take(&mut spans));
     } else {
         // Text styles only apply to text nodes.
         for k in INHERITED {
@@ -433,7 +508,12 @@ fn build(
         .or(attr(attrs, "alt"))
         .map(String::from)
         .unwrap_or_else(|| match () {
-            _ if is_text => text.chars().take(32).collect(),
+            _ if is_text => node["textValue"]
+                .as_str()
+                .unwrap_or("")
+                .chars()
+                .take(32)
+                .collect(),
             _ if tag == "img" => "Image".into(),
             _ => "Frame".into(),
         });
@@ -443,8 +523,12 @@ fn build(
     edits.push(json!({ "type": "add", "path": format!("/nodeRelationships/{id}"), "value": format!("{parent}{}{key}", doc::SEP) }));
     if !is_text {
         // A button's words are one label, however they're marked up.
-        let label = [Html::Text(text.clone())];
-        let one = tag == "button" && !text.is_empty() && !styled(kids, styles_of);
+        let one = tag == "button" && !spans.is_empty() && !boxed(kids, styles_of);
+        let label = [Html::El {
+            tag: "span".into(),
+            attrs: vec![],
+            kids: if one { kids.to_vec() } else { vec![] },
+        }];
         let kids = if one { &label[..] } else { kids };
         let mut last: Option<String> = None;
         for k in kids {
@@ -537,7 +621,7 @@ mod tests {
             (json!("Title here"), json!(32.0), json!("#333"))
         );
         assert_eq!(d["nodes"][&kids[1]]["styles"]["fontSize"], 14.0);
-        // Texts with their own styles stay apart; a button centres its label; <br> breaks the line.
+        // Inline boxes stay apart; a button centres its label; <br> breaks the line.
         let mut build = |html: &str| {
             let mut d = doc::new_file("g");
             let id = &mut || {
@@ -553,15 +637,34 @@ mod tests {
             (d["nodes"][&roots[0]].clone(), kids)
         };
         let (row, texts) = build(
-            r#"<div style="color:#111"><span style="font-size:40px;color:#fff">$9</span> <span>/month</span></div>"#,
+            r#"<div style="color:#111"><span style="font-size:40px;color:#fff;padding:2px">$9</span> <span>/month</span></div>"#,
         );
         assert_eq!(row["styles"]["display"], "flex");
         assert_eq!(texts.len(), 2);
         assert_eq!(
             texts[0]["styles"],
-            json!({ "fontSize": 40.0, "color": "#fff" })
+            json!({ "fontSize": 40.0, "color": "#fff", "padding": 2.0 })
         );
         assert_eq!(texts[1]["styles"]["color"], "#111");
+        // Words in another style are part of the sentence.
+        let (p, _) = build(
+            r#"<p style="font-size:20px"> Only <b>two <i style="color:red">left</i></b>,<br><u>so <s>go</s></u> <span style="font-size:.5em;text-transform:uppercase">now</span></p>"#,
+        );
+        assert_eq!(p["textValue"], "Only two left,\nso go NOW");
+        let line = "textDecoration";
+        assert_eq!(
+            p["spans"],
+            json!([
+                { "text": "Only ", "styles": {} },
+                { "text": "two ", "styles": { "fontWeight": 700 } },
+                { "text": "left", "styles": { "fontWeight": 700, "fontStyle": "italic", "color": "red" } },
+                { "text": ",", "styles": {} },
+                { "text": "\nso ", "styles": { line: "underline" } },
+                { "text": "go", "styles": { line: "underline line-through" } },
+                { "text": " ", "styles": {} },
+                { "text": "NOW", "styles": { "fontSize": 10.0 } },
+            ])
+        );
         let (button, label) = build("<button style='text-transform:uppercase'>Buy</button>");
         assert_eq!(button["styles"]["justifyContent"], "center");
         assert_eq!(label[0]["textValue"], "BUY");

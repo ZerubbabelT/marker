@@ -236,21 +236,21 @@ fn svg_now(doc: &Value, id: &str, file: bool) -> Option<String> {
                 }
                 add_shadows(true, &mut g, &mut defs, &mut k);
                 turn(&mut g);
-                if let Some(text) = node["textValue"].as_str() {
+                if node["textValue"].is_string() {
                     let r = canvas::content_box(s, r);
-                    let gal = canvas::galley(s, text, r.width() + 0.5, 1.0, &tokens, it.opacity);
+                    let gal = canvas::galley(s, node, r.width() + 0.5, 1.0, &tokens, it.opacity);
                     let x0 = match gal.align {
                         Align::Center => r.center().x,
                         Align::Max => r.right(),
                         Align::Min => r.left(),
                     };
                     let at = Pos2::new(x0, r.min.y);
-                    let mut shapes: Vec<Shape> = canvas::text_lines(s, &gal)
+                    let mut shapes: Vec<Shape> = canvas::text_lines(&gal)
                         .into_iter()
-                        .map(|l| Shape::Rect {
+                        .map(|(l, fill)| Shape::Rect {
                             rect: l.translate(at.to_vec2()),
                             radius: 0.0.into(),
-                            fill: gal.color,
+                            fill,
                             stroke: Stroke::NONE,
                             kind: StrokeKind::Inside,
                         })
@@ -272,9 +272,11 @@ fn svg_now(doc: &Value, id: &str, file: bool) -> Option<String> {
                             &mut HashMap::new(),
                         );
                     }
-                    let face = canvas::face(s).family;
-                    let here_only = crate::fonts::family(face).is_some_and(|f| f.installed);
-                    if here_only || file && face != "Inter" {
+                    let as_shapes = canvas::faces(s, node, &tokens).iter().any(|f| {
+                        let here_only = crate::fonts::family(f.family).is_some_and(|f| f.installed);
+                        here_only || file && f.family != "Inter"
+                    });
+                    if as_shapes {
                         out = crate::draw::outlined(&out).unwrap_or(out);
                     }
                     g += &out;
@@ -328,11 +330,12 @@ fn svg_now(doc: &Value, id: &str, file: bool) -> Option<String> {
 pub fn font_css(doc: &Value, id: &str) -> Option<String> {
     let layout = crate::fonts::settled(|| layout(doc, id));
     let sub = doc::subtree(doc, id);
+    let tokens = canvas::tokens(doc);
     let faces: Vec<_> = layout
         .items
         .iter()
         .filter(|it| sub.contains(&it.id) && doc["nodes"][&it.id]["textValue"].is_string())
-        .map(|it| canvas::face(&it.styles))
+        .flat_map(|it| canvas::faces(&it.styles, &doc["nodes"][&it.id], &tokens))
         .filter(|f| *f != crate::fonts::Face::inter(f.weight))
         .collect();
     crate::fonts::google_css(&faces)
@@ -366,7 +369,7 @@ pub fn html_page(doc: &Value, id: &str) -> String {
     });
     let title = esc(doc["nodes"][id]["label"].as_str().unwrap_or("Export"));
     format!(
-        "<!doctype html>\n<html>\n<head>\n<meta charset=\"utf-8\">\n<title>{title}</title>\n<link rel=\"stylesheet\" href=\"https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;900&display=swap\">\n{fonts}\
+        "<!doctype html>\n<html>\n<head>\n<meta charset=\"utf-8\">\n<title>{title}</title>\n<link rel=\"stylesheet\" href=\"https://fonts.googleapis.com/css2?family=Inter:wght@100..900&display=swap\">\n{fonts}\
          <style>:root{{{vars}}} body{{margin:0;font-family:Inter,sans-serif}} body>div{{position:relative!important;left:0!important;top:0!important}} div{{box-sizing:border-box}}</style>\n</head>\n<body>\n{body}\n</body>\n</html>\n"
     )
 }

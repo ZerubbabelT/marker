@@ -11,6 +11,7 @@ mod host;
 mod html;
 mod mcp;
 mod render;
+mod rich;
 mod server;
 mod tailwind;
 mod text;

@@ -12,6 +12,7 @@ use crate::{
         tab::{SizeMode, size_mode},
         token_names, {capitalize, weight_name},
     },
+    rich::Toggle,
     server,
 };
 use gpui_kit::component::{
@@ -859,7 +860,7 @@ fn properties(
     cx: &mut Cx,
 ) -> impl IntoElement + use<> {
     let tab = ws.tab().unwrap();
-    let s = canvas::styles(&tab.doc, id);
+    let s = tab.shown_styles(id);
     let rect = tab.layout.rect(id).unwrap_or(Rect::ZERO);
     let root = tab.is_root(id);
     let text = tab.is_text(id);
@@ -1702,12 +1703,10 @@ fn typography(
                 })),
         );
     }
-    let line = s
-        .get("textDecoration")
-        .and_then(|v| v.as_str())
-        .unwrap_or("none")
-        .to_string();
-    let toggle = |name: &'static str, on: bool, key: &'static str, value: Value| {
+    let line = s.get("textDecoration").and_then(|v| v.as_str());
+    let on = |word: &str| line.is_some_and(|l| l.contains(word));
+    let toggle = |name: &'static str, on: bool, look: Toggle| {
+        let (key, value) = crate::rich::toggled(s, look);
         let i = id.to_string();
         Button::new(SharedString::from(format!("{id}-{name}")))
             .ghost()
@@ -1718,47 +1717,21 @@ fn typography(
                     .path(format!("icons/mk-{name}.svg"))
                     .size(px(14.)),
             )
-            .on_click(
-                cx.listener(move |ws, _, _, cx| ws.set(&i, key, (!on).then(|| value.clone()), cx)),
-            )
+            .on_click(cx.listener(move |ws, _, _, cx| ws.set(&i, key, value.clone(), cx)))
     };
-    // A second line would replace the first: CSS lists both in one value.
-    let with = |word: &str| {
-        let other = ["underline", "line-through"]
-            .into_iter()
-            .find(|w| *w != word && line.contains(w));
-        json!(other.map_or(word.to_string(), |o| format!("{word} {o}")))
-    };
-    let on = |word: &str| line.contains(word);
     let looks = h_flex()
         .gap_1()
         .child(
-            toggle("italic", italic, "fontStyle", json!("italic"))
+            toggle("italic", italic, Toggle::Italic)
                 .disabled(!has_italic && !italic)
                 .tooltip(if has_italic {
-                    "Italic"
+                    "Italic  Ctrl I"
                 } else {
                     "This font has no italic"
                 }),
         )
-        .child(
-            toggle(
-                "underline",
-                on("underline"),
-                "textDecoration",
-                with("underline"),
-            )
-            .tooltip("Underline"),
-        )
-        .child(
-            toggle(
-                "strike",
-                on("line-through"),
-                "textDecoration",
-                with("line-through"),
-            )
-            .tooltip("Strikethrough"),
-        );
+        .child(toggle("underline", on("underline"), Toggle::Underline).tooltip("Underline  Ctrl U"))
+        .child(toggle("strike", on("line-through"), Toggle::Strike).tooltip("Strikethrough"));
     let align = h_flex().justify_between().child(align).child(looks);
     section("Typography", None, cx)
         .child(font)
@@ -2083,7 +2056,7 @@ fn component_section(ws: &mut Workspace, id: &str, cx: &mut Cx) -> Option<Div> {
         .flatten()
         .filter_map(|k| k.as_str())
         .map(|k| match k {
-            "textValue" => "Text",
+            "textValue" | "spans" => "Text",
             "isVisible" => "Visibility",
             "isLocked" => "Lock",
             _ => "Fill",
@@ -2154,7 +2127,7 @@ fn component_section(ws: &mut Workspace, id: &str, cx: &mut Cx) -> Option<Div> {
 /// Every color used in the selected subtree, editable in one place ("Selection colors").
 fn selection_colors(ws: &mut Workspace, id: &str, window: &mut Window, cx: &mut Cx) -> Option<Div> {
     let tab = ws.tab().unwrap();
-    let mut found: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
+    let mut found: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut stack = vec![id.to_string()];
     while let Some(n) = stack.pop() {
         let s = canvas::styles(&tab.doc, &n);
@@ -2163,7 +2136,14 @@ fn selection_colors(ws: &mut Workspace, id: &str, window: &mut Window, cx: &mut 
                 found
                     .entry(c.to_string())
                     .or_default()
-                    .push((n.clone(), key.to_string()));
+                    .push(format!("/nodes/{n}/styles/{key}"));
+            }
+        }
+        let runs = tab.doc["nodes"][n.as_str()]["spans"].as_array();
+        for (i, run) in runs.into_iter().flatten().enumerate() {
+            if let Some(c) = run["styles"]["color"].as_str() {
+                let uses = found.entry(c.to_string()).or_default();
+                uses.push(format!("/nodes/{n}/spans/{i}/styles/color"));
             }
         }
         stack.extend(doc::children(&tab.doc, &n));
@@ -2184,7 +2164,10 @@ fn selection_colors(ws: &mut Workspace, id: &str, window: &mut Window, cx: &mut 
             .or(typed.map(|t| typed_color(&t)))
             .or(token)
         {
-            let edits = uses.iter().map(|(n, k)| json!({ "type": "add", "path": format!("/nodes/{n}/styles/{k}"), "value": v })).collect();
+            let edits = uses
+                .iter()
+                .map(|path| json!({ "type": "add", "path": path, "value": v }))
+                .collect();
             ws.commit(edits, cx);
         }
         sec = sec.child(
@@ -2228,7 +2211,8 @@ fn export_section(ws: &mut Workspace, id: &str, cx: &mut Cx) -> impl IntoElement
         .outline()
         .xsmall()
         .flex_1()
-        .label(format!("Export {name}"))
+        .min_w_0()
+        .child(div().truncate().child(format!("Export {name}")))
         .on_click(cx.listener(move |ws, _, _, cx| {
             ws.with_tab(cx, |tab, _| {
                 let (_, ext, scale) = EXPORTS[tab.export_format];

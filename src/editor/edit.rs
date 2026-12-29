@@ -2,33 +2,108 @@
 //! creating frames, and where a dragged layer lands.
 use super::tab::*;
 use crate::geom::{Pos2, Rect, Vec2};
-use crate::{canvas, doc, server};
+use crate::text::{Align, Galley};
+use crate::{canvas, doc, rich, server};
 use serde_json::{Value, json};
 
 pub fn start_editing(tab: &mut Tab, id: &str) {
-    let buf = tab.doc["nodes"][id]["textValue"]
-        .as_str()
-        .unwrap_or("")
-        .to_string();
+    let text = tab.doc["nodes"][id]["textValue"].as_str().unwrap_or("");
+    let end = text.chars().count();
     tab.select(Some(id.to_string()));
     tab.editing = Some(TextEditing {
         id: id.to_string(),
-        buf,
         orig: tab.doc.clone(),
+        anchor: end,
+        caret: end,
     });
+}
+
+/// The word around character `i`, or what's between two words.
+pub fn word_at(text: &[char], i: usize) -> std::ops::Range<usize> {
+    let kind = |c: &char| match c {
+        '\n' => 0,
+        c if c.is_whitespace() => 1,
+        c if c.is_alphanumeric() || *c == '_' => 2,
+        _ => 3,
+    };
+    // At a word's end, that word.
+    let on = |i: usize| text.get(i).map(kind).filter(|k| *k >= 2);
+    let before = i.checked_sub(1);
+    let at = if on(i).is_none() && before.is_some_and(|b| on(b).is_some()) {
+        i - 1
+    } else {
+        i
+    };
+    let Some(k) = text.get(at).map(kind).filter(|k| *k > 0) else {
+        return at.min(text.len())..at.min(text.len());
+    };
+    let same = |c: &&char| kind(c) == k;
+    let start = at - text[..at].iter().rev().take_while(same).count();
+    start..at + text[at..].iter().take_while(same).count()
+}
+
+/// The text being edited as the canvas draws it, and the screen point it's drawn from.
+pub fn editing_text(tab: &Tab) -> Option<(Pos2, std::sync::Arc<Galley>)> {
+    let id = tab.editing.as_ref()?.id.as_str();
+    let (sc, r, s) = (
+        tab.screen_cam?,
+        tab.layout.rect(id)?,
+        tab.layout.styles(id)?,
+    );
+    let inner = canvas::content_box(s, r);
+    let tokens = canvas::tokens(&tab.doc);
+    let g = canvas::galley(
+        s,
+        &tab.doc["nodes"][id],
+        inner.width() + 0.5,
+        sc.zoom,
+        &tokens,
+        1.0,
+    );
+    let inner = sc.to_screen(inner);
+    let x = match g.align {
+        Align::Center => inner.center().x,
+        Align::Max => inner.right(),
+        Align::Min => inner.left(),
+    };
+    Some((Pos2::new(x, inner.top()), g))
+}
+
+/// The caret position at screen point `p` in the text being edited, and whether `p` is inside its layer.
+pub fn text_index(tab: &Tab, p: Pos2) -> Option<(usize, bool)> {
+    let id = tab.editing.as_ref()?.id.as_str();
+    let (at, g) = editing_text(tab)?;
+    let sc = tab.screen_cam?;
+    let world = tab.layout.xf(id).inverse().apply(sc.world(p));
+    let i = g.index_at(Pos2::ZERO + (sc.pos(world) - at));
+    let empty = tab.doc["nodes"][id]["textValue"] == "";
+    let inside = tab.layout.rect(id).is_some_and(|r| r.contains(world));
+    Some((if empty { 0 } else { i }, inside))
+}
+
+/// Types `new` over the characters in `range` of the text being edited.
+pub fn type_text(tab: &mut Tab, range: std::ops::Range<usize>, new: &str) {
+    let Some(e) = &mut tab.editing else { return };
+    let node = &mut tab.doc["nodes"][&e.id];
+    let mut spans = rich::spans(node);
+    e.caret = range.start + new.chars().count();
+    e.anchor = e.caret;
+    rich::replace(&mut spans, range, new);
+    rich::write(node, spans);
+    tab.rev += 1;
 }
 
 pub fn finish_editing(tab: &mut Tab, srv: &server::App) {
     let Some(e) = tab.editing.take() else { return };
-    if e.buf.trim().is_empty() {
+    let now = &tab.doc["nodes"][&e.id];
+    if now["textValue"].as_str().unwrap_or("").trim().is_empty() {
         tab.doc = e.orig;
         tab.changed();
         tab.delete(srv, &e.id);
         tab.select(None);
     } else {
-        let edit =
-            json!({ "type": "add", "path": format!("/nodes/{}/textValue", e.id), "value": e.buf });
-        tab.commit_from(srv, Some(e.orig), vec![edit]);
+        let edits = rich::edits(&e.id, &e.orig["nodes"][&e.id], now);
+        tab.commit_from(srv, Some(e.orig), edits);
     }
 }
 

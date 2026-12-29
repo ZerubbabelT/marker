@@ -303,52 +303,48 @@ fn upright_text(pos: Pos2, g: &Galley, window: &mut Window, cx: &mut App) {
     if !new.is_empty() {
         let _ = ts.add_fonts(new);
     }
-    let face = g.font.face;
-    let font = Font {
-        weight: FontWeight(face.weight as f32),
-        style: if face.italic {
-            FontStyle::Italic
-        } else {
-            FontStyle::Normal
-        },
-        ..gpui_kit::font(face.family)
-    };
-    let c = color(g.color);
-    let spaced = g.letter_spacing != 0.0;
     for row in &g.rows {
-        let Some(first) = row.glyphs.first() else {
-            continue;
-        };
         let baseline = pos.y + row.baseline;
-        let pieces: Vec<(String, f32)> = if spaced {
-            row.clusters()
-                .map(|(s, x)| (s, pos.x + row.x + x))
-                .collect()
-        } else {
-            vec![(row.text(), pos.x + row.x + first.x)]
-        };
-        for (s, x) in pieces {
-            if s.trim().is_empty() {
-                continue;
-            }
-            let run = TextRun {
-                len: s.len(),
-                font: font.clone(),
-                color: c,
-                background_color: None,
-                underline: None,
-                strikethrough: None,
+        for run in g.runs(row) {
+            let (size, face) = (px(run.look.font.size), run.look.font.face);
+            let font = Font {
+                weight: FontWeight(face.weight as f32),
+                style: if face.italic {
+                    FontStyle::Italic
+                } else {
+                    FontStyle::Normal
+                },
+                ..gpui_kit::font(face.family)
             };
-            let line = ts.shape_line(SharedString::from(s), px(g.font.size), &[run], None);
-            let h = line.ascent + line.descent;
-            let _ = line.paint(
-                point(px(x), px(baseline) - line.ascent),
-                h,
-                TextAlign::Left,
-                None,
-                window,
-                cx,
-            );
+            let left = pos.x + row.x;
+            let pieces: Vec<(String, f32)> = if run.look.letter_spacing != 0.0 {
+                run.clusters().map(|(s, x)| (s, left + x)).collect()
+            } else {
+                vec![(run.text(), left + run.x)]
+            };
+            for (s, x) in pieces {
+                if s.trim().is_empty() {
+                    continue;
+                }
+                let of = TextRun {
+                    len: s.len(),
+                    font: font.clone(),
+                    color: color(run.look.color),
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                };
+                let line = ts.shape_line(SharedString::from(s), size, &[of], None);
+                let h = line.ascent + line.descent;
+                let _ = line.paint(
+                    point(px(x), px(baseline) - line.ascent),
+                    h,
+                    TextAlign::Left,
+                    None,
+                    window,
+                    cx,
+                );
+            }
         }
     }
 }
