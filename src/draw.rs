@@ -53,7 +53,7 @@ impl CornerRadius {
             sw: r,
         }
     }
-    fn grow(self, d: f32) -> Self {
+    pub fn grow(self, d: f32) -> Self {
         let g = |r: f32| (r + d).max(0.0);
         CornerRadius {
             nw: g(self.nw),
@@ -416,7 +416,7 @@ pub fn esc(s: &str) -> String {
 }
 
 /// A rounded rect as an SVG path (each corner its own radius).
-fn rrect(r: Rect, c: CornerRadius) -> String {
+pub fn rrect(r: Rect, c: CornerRadius) -> String {
     let m = r.width().min(r.height()) / 2.0;
     let [nw, ne, se, sw] = [c.nw, c.ne, c.se, c.sw].map(|v| v.clamp(0.0, m.max(0.0)));
     format!(

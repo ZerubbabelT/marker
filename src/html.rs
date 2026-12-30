@@ -26,7 +26,7 @@ const INLINE: &[&str] = &[
     "span", "b", "strong", "i", "em", "a", "small", "code", "u", "s", "mark", "label", "br",
 ];
 /// Text styles children inherit, like CSS.
-const INHERITED: &[&str] = &[
+pub const INHERITED: &[&str] = &[
     "color",
     "fontSize",
     "fontWeight",
@@ -142,6 +142,21 @@ pub fn parse(s: &str) -> Vec<Html> {
                 }
             }
             i += j.min(rest.len());
+            if tag == "svg" && !self_closing {
+                // As it's written: names in there are case-sensitive, and it's kept as one drawing.
+                let start = s.len() - rest.len();
+                let len = rest
+                    .find("</svg>")
+                    .map_or(rest.len(), |e| e + "</svg>".len());
+                let kids = vec![Html::Text(s[start..start + len].into())];
+                stack
+                    .last_mut()
+                    .unwrap()
+                    .2
+                    .push(Html::El { tag, attrs, kids });
+                i = start + len;
+                continue;
+            }
             if matches!(tag.as_str(), "script" | "style") {
                 let end = format!("</{tag}");
                 i += s[i..]
@@ -176,7 +191,7 @@ pub fn parse(s: &str) -> Vec<Html> {
 /// `style="font-size: 16px; background-color: #fff"` → camelCase styles; plain and px numbers become numbers.
 pub fn css_styles(css: &str) -> Map<String, Value> {
     let mut out = Map::new();
-    for decl in css.split(';') {
+    for decl in crate::canvas::split_top(css, |c| c == ';') {
         let Some((k, v)) = decl.split_once(':') else {
             continue;
         };
@@ -201,6 +216,14 @@ pub fn css_styles(css: &str) -> Map<String, Value> {
 
 /// A CSS value as the doc stores it: numbers for plain numbers and px lengths (px only where px is the unit).
 pub fn value(key: &str, v: &str) -> Value {
+    // Nothing here has a root font size, so a rem is a browser's 16px.
+    let rem = |w: &str| Some(w.strip_suffix("rem")?.parse::<f64>().ok()? * 16.0);
+    let px: Vec<String> = v
+        .split(' ')
+        .map(|w| rem(w).map_or(w.into(), |n| format!("{n}px")))
+        .collect();
+    let v = px.join(" ");
+    let v = v.as_str();
     let unitless = doc::UNITLESS.contains(&key);
     let n = if unitless {
         v.parse::<f64>().ok()
@@ -399,11 +422,35 @@ pub fn to_edits(
             .split_once(doc::SEP)
             .map(|r| r.1.to_string())
     });
+    // Text styles set around the new layers count for them too.
+    let mut around = Map::new();
+    let mut at = Some(parent.to_string());
+    while let Some(id) = at {
+        for k in INHERITED {
+            if let Some(v) = d["nodes"][&id]["styles"].get(*k).filter(|v| !v.is_null()) {
+                around.entry(*k).or_insert(v.clone());
+            }
+        }
+        at = crate::canvas::parent_of(d, &id);
+    }
     let mut key = last;
     let mut roots = vec![];
     for h in html {
         let k = doc::key_between(key.as_deref(), None);
-        if let Some(id) = build(h, parent, &k, &Map::new(), new_id, styles_of, &mut edits) {
+        if let Some(id) = build(h, parent, &k, &around, new_id, styles_of, &mut edits) {
+            // The outermost layers keep theirs, for what's added to them later.
+            let of_text = styles_of(match h {
+                Html::El { attrs, .. } => attrs,
+                Html::Text(_) => &[],
+            });
+            let path = format!("/nodes/{id}");
+            if let Some(e) = edits.iter_mut().find(|e| e["path"] == path) {
+                for (k, v) in of_text {
+                    if INHERITED.contains(&k.as_str()) && e["value"]["textValue"].is_null() {
+                        e["value"]["styles"][k] = v;
+                    }
+                }
+            }
             roots.push(id);
             key = Some(k);
         }
@@ -435,7 +482,10 @@ fn build(
             tag.as_str(),
             &attrs[..],
             &kids[..],
-            inline_text(kids, styles_of).unwrap_or_default(),
+            Some(&kids[..])
+                .filter(|_| tag != "svg")
+                .and_then(|k| inline_text(k, styles_of))
+                .unwrap_or_default(),
         ),
     };
     let mut styles = styles_of(attrs);
@@ -456,12 +506,24 @@ fn build(
             .and_then(|v| v.as_str().map(String::from))
             .unwrap_or("cover".into());
         styles.insert("backgroundSize".into(), json!(fit));
+        if let Some(at) = styles.remove("objectPosition") {
+            styles.insert("backgroundPosition".into(), at);
+        }
         for k in ["width", "height"] {
             if let Some(v) = attr(attrs, k).filter(|_| !styles.contains_key(k)) {
                 styles.insert(k.into(), value(k, v));
             }
         }
     }
+    if let ("svg", [Html::Text(markup)]) = (tag, kids) {
+        let color = inherit.get("color").and_then(|v| v.as_str());
+        crate::images::drawing(markup, attrs, &mut styles, color);
+    }
+    // A picture with a size keeps it in a tight row, as in a browser.
+    if matches!(tag, "img" | "svg") && crate::images::fixed(&styles, "width") {
+        styles.entry("flexShrink").or_insert(json!(0));
+    }
+    let kids = if tag == "svg" { &[] } else { kids };
     let mut passed = inherit.clone();
     for k in INHERITED {
         if let Some(v) = styles.get(*k) {
@@ -515,6 +577,10 @@ fn build(
                 .take(32)
                 .collect(),
             _ if tag == "img" => "Image".into(),
+            _ if tag == "svg" => match crate::canvas::num(&styles["width"]) {
+                Some(w) if w <= 48.0 => "Icon".into(),
+                _ => "Drawing".into(),
+            },
             _ => "Frame".into(),
         });
     node["label"] = json!(label);
@@ -606,8 +672,8 @@ mod tests {
         );
         assert_eq!(
             card["styles"],
-            json!({ "display": "flex", "flexDirection": "column", "gap": 8.0 }),
-            "text styles moved to the text"
+            json!({ "display": "flex", "flexDirection": "column", "gap": 8.0, "color": "#333", "fontSize": 14.0 }),
+            "kept for what's added later"
         );
         let kids = doc::children(&d, "n1");
         assert_eq!(kids.len(), 3);

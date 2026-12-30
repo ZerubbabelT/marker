@@ -142,7 +142,8 @@ fn respond(
             "protocolVersion": req["params"]["protocolVersion"].as_str().unwrap_or("2025-06-18"),
             "capabilities": { "tools": {} },
             "serverInfo": { "name": "marker", "version": env!("CARGO_PKG_VERSION") },
-            "instructions": "Design tool. A file has pages; artboards are Frames whose parent is a page. \
+            "instructions": "Design tool. Before you design something new, call get_guide once and follow it. \
+                A file has pages; artboards are Frames whose parent is a page. \
                 Nodes are CSS boxes: styles are camelCase CSS properties (numbers become px). \
                 Build layouts with flexbox (display:flex, flexDirection, gap, padding, flexWrap, flexGrow, width:'100%') \
                 so frames reflow when resized; use position:absolute only for overlapping decoration. \
@@ -245,9 +246,12 @@ pub fn tools() -> Value {
     json!([
         { "name": "list_files", "description": "The user's files: id, name, when each was edited, and which is open in the app.",
           "inputSchema": { "type": "object", "properties": {} } },
+        { "name": "get_guide", "description": "How to make a design in marker that looks good: read it once before your first one.",
+          "inputSchema": { "type": "object", "properties": {} } },
         tool(
             "get_basic_info",
-            "The file's name, and its pages and their artboards with sizes and places.",
+            "The file's name, its pages and their artboards with sizes and places, and the style it has so far: fonts, \
+             sizes, colors, corner radii and tokens, most used first.",
             json!({}),
             &[]
         ),
@@ -277,7 +281,8 @@ pub fn tools() -> Value {
         ),
         tool(
             "update_styles",
-            "Merge styles into nodes. A null value removes the property.",
+            "Merge styles into nodes. A null value removes the property. A text style on a Frame (fontFamily, color…) \
+             reaches the texts in it that don't have their own.",
             json!({ "nodeIds": ids, "styles": styles, "words": { "type": "string", "description": "Style only these words of a Text node" } }),
             &["nodeIds", "styles"]
         ),
@@ -295,15 +300,16 @@ pub fn tools() -> Value {
         ),
         tool(
             "get_screenshot",
-            "PNG of a node as rendered on the canvas.",
+            "PNG of a node as rendered on the canvas, with what looks wrong in it: cut off, overlapping or hard to read text.",
             json!({ "nodeId": { "type": "string" }, "scale": { "type": "number", "description": "Default 1" } }),
             &["nodeId"]
         ),
         tool(
             "write_html",
             "Create nodes from HTML with inline styles (one artboard per top-level element when there is no parentId). \
-             Lay out with flexbox (display:flex, gap, padding, flexWrap, flexGrow, width:'100%'), not absolute \
-             positions, so the design reflows when its frame is resized. Words in a \
+             Lay out with flexbox (display:flex, gap, padding, margin, flexWrap, flex:1, width:'100%', maxWidth), not \
+             grid or absolute positions, so the design reflows when its frame is resized. Icons and drawings are \
+             inline <svg> (currentColor works), photos are <img src='https://…'> (PNG or JPG). Words in a \
              sentence can have their own text styles with <span style>, <b>, <i>, <u> or <s>: that stays one text \
              layer. fontFamily can be any Google font \
              (or one installed here), also italic: pick one that suits the design.",
@@ -390,20 +396,52 @@ pub fn call(app: &App, from: u64, name: &str, a: &Value) -> Result<Value, String
             .ok_or("No such nodeId")?;
         let scale = a["scale"].as_f64().unwrap_or(1.0).clamp(0.05, 8.0) as f32;
         let png = render::screenshot(&d, id, scale, 4096.0).ok_or("Node is not on a page")?;
-        return Ok(
-            json!([{ "type": "image", "data": render::base64(&png), "mimeType": "image/png" }]),
-        );
+        let mut content =
+            vec![json!({ "type": "image", "data": render::base64(&png), "mimeType": "image/png" })];
+        let sub = doc::subtree(&d, id);
+        let found = artboard_of(&d, id).map(|root| crate::check::problems(&d, &root));
+        let here = found.into_iter().flatten();
+        let here = here.filter(|((id, kind), _)| *kind == "ignored" || sub.contains(id));
+        content.extend(crate::check::note(here.map(|p| p.1).collect()).map(text));
+        let used = d["nodes"].to_string();
+        for f in fonts::failed().iter().filter(|f| used.contains(f.family)) {
+            content.push(text(format!(
+                "{} {} couldn't be downloaded just now, so that text shows in another weight or font. Keep it: marker tries again.",
+                f.family, f.weight
+            )));
+        }
+        return Ok(json!(content));
+    }
+    if name == "get_guide" {
+        return Ok(json!([text(GUIDE.into())]));
     }
     let styling = matches!(name, "create_node" | "write_html" | "update_styles");
     let missing = |a: &Value| open(app, a).map(|(_, d)| missing_fonts(&d));
     let before = styling.then(|| missing(a)).transpose()?;
-    let mut content = vec![json!({ "type": "text", "text": call_text(app, from, name, a)? })];
+    let drawing = styling || matches!(name, "set_text_content" | "move_nodes");
+    let was = drawing.then(|| open(app, a)).transpose()?;
+    let done = call_text(app, from, name, a)?;
+    let mut content = vec![text(done.clone())];
+    if let Some((file, was)) = was {
+        let (edits, failed) = crate::images::fetch(&file, &open(app, a)?.1, &a.to_string());
+        if !edits.is_empty() {
+            app.apply_synced(&file, from, edits);
+        }
+        content.extend(failed.into_iter().map(text));
+        let now = open(app, a)?.1;
+        let new = touched(&now, a, &done).into_iter().flat_map(|root| {
+            let old = crate::check::problems(&was, &root);
+            let new = crate::check::problems(&now, &root).into_iter();
+            new.filter(move |(k, _)| !old.contains_key(k))
+        });
+        content.extend(crate::check::note(new.map(|p| p.1).collect()).map(text));
+    }
     if let Some(before) = before {
         for (name, shown) in missing(a)?.difference(&before) {
             let note = format!(
                 "There's no font called {name}, so that text shows in {shown}. Any Google font works, and the ones installed here: check a name with get_font_info."
             );
-            content.push(json!({ "type": "text", "text": note }));
+            content.push(text(note));
         }
     }
     if matches!(name, "create_artboard" | "create_node" | "write_html") {
@@ -413,11 +451,39 @@ pub fn call(app: &App, from: u64, name: &str, a: &Value) -> Result<Value, String
                 app.apply(&file, from, &[doc_name(&name)]);
             } else {
                 let hint = "This file is still called Untitled. Name it after what you're designing with rename_file.";
-                content.push(json!({ "type": "text", "text": hint }));
+                content.push(text(hint.into()));
             }
         }
     }
     Ok(json!(content))
+}
+
+/// How to design in marker, for `get_guide` and the built-in agent.
+pub const GUIDE: &str = include_str!("../assets/design-guide.md");
+
+fn text(t: String) -> Value {
+    json!({ "type": "text", "text": t })
+}
+
+/// The top-level layer `id` is in.
+fn artboard_of(d: &Value, id: &str) -> Option<String> {
+    d["nodes"].get(id)?;
+    let mut at = id.to_string();
+    while let Some(p) = crate::canvas::parent_of(d, &at).filter(|p| d["nodes"].get(p).is_some()) {
+        at = p;
+    }
+    Some(at)
+}
+
+/// The artboards a call changed: those of the layers it names, and of the ones it says it made.
+fn touched(d: &Value, a: &Value, done: &str) -> std::collections::BTreeSet<String> {
+    let made: Value = serde_json::from_str(done).unwrap_or_default();
+    let lists = [&a["nodeIds"], &made["created"]].map(|l| l.as_array().into_iter().flatten());
+    let ids = lists
+        .into_iter()
+        .flatten()
+        .chain([&a["nodeId"], &a["parentId"]]);
+    ids.filter_map(|id| artboard_of(d, id.as_str()?)).collect()
 }
 
 /// Fonts the file asks for that can't be had, and what's shown instead.
@@ -510,6 +576,11 @@ fn call_text(app: &App, from: u64, name: &str, a: &Value) -> Result<String, Stri
             .clone()
     };
 
+    let apply = |mut edits: Vec<Value>| {
+        crate::images::keep(file, d, &mut edits);
+        app.apply_synced(file, from, edits)
+    };
+
     let edits = match name {
         "get_basic_info" => {
             let pages: Vec<Value> = d["pages"].as_array().into_iter().flatten().map(|p| {
@@ -525,7 +596,11 @@ fn call_text(app: &App, from: u64, name: &str, a: &Value) -> Result<String, Stri
                 }).collect();
                 json!({ "id": pid, "name": p["label"], "artboards": boards })
             }).collect();
-            return Ok(json!({ "fileId": file, "name": d["name"], "pages": pages }).to_string());
+            let mut info = json!({ "fileId": file, "name": d["name"], "pages": pages });
+            if let Some(style) = crate::check::style(d) {
+                info["style"] = style;
+            }
+            return Ok(info.to_string());
         }
         "get_tree_summary" => {
             let root = a["nodeId"]
@@ -556,7 +631,7 @@ fn call_text(app: &App, from: u64, name: &str, a: &Value) -> Result<String, Stri
             let at = at["left"].as_f64().zip(at["top"].as_f64());
             let at = at.map(|(x, y)| Pos2::new(x as f32, y as f32));
             place_artboards(&d, &page, &mut e, &[(id.clone(), at)]);
-            app.apply_synced(file, from, e);
+            apply(e);
             return Ok(format!("Created artboard {id}"));
         }
         "create_node" => {
@@ -572,11 +647,9 @@ fn call_text(app: &App, from: u64, name: &str, a: &Value) -> Result<String, Stri
                 json!({})
             };
             let id = new_id();
-            app.apply_synced(
-                file,
-                from,
-                doc::add_node_edits(&d, &id, &parent, component, styles, text),
-            );
+            apply(doc::add_node_edits(
+                &d, &id, &parent, component, styles, text,
+            ));
             return Ok(format!("Created {component} {id}"));
         }
         "update_styles" => {
@@ -588,9 +661,20 @@ fn call_text(app: &App, from: u64, name: &str, a: &Value) -> Result<String, Stri
                 }
                 edits
             } else {
-                id_list()?.iter().flat_map(|id| styles.iter().map(move |(k, v)| {
-                json!({ "type": "add", "path": format!("/nodes/{id}/styles/{}", k.replace('~', "~0").replace('/', "~1")), "value": v })
-            })).collect::<Vec<_>>()
+                let mut edits = vec![];
+                for id in id_list()? {
+                    for (k, v) in styles {
+                        let key = k.replace('~', "~0").replace('/', "~1");
+                        let mut on = vec![id.clone()];
+                        if html::INHERITED.contains(&k.as_str()) && !v.is_null() {
+                            on.extend(inheriting(d, &id, k));
+                        }
+                        edits.extend(on.iter().map(|id| {
+                            json!({ "type": "add", "path": format!("/nodes/{id}/styles/{key}"), "value": v })
+                        }));
+                    }
+                }
+                edits
             }
         }
         "set_text_content" => {
@@ -620,7 +704,7 @@ fn call_text(app: &App, from: u64, name: &str, a: &Value) -> Result<String, Stri
                 let new: Vec<_> = roots.iter().map(|r| (r.clone(), None)).collect();
                 place_artboards(&d, &parent, &mut edits, &new);
             }
-            let n = app.apply_synced(file, from, edits);
+            let n = apply(edits);
             return Ok(json!({ "created": roots, "edits": n }).to_string());
         }
         "duplicate_nodes" => {
@@ -656,7 +740,7 @@ fn call_text(app: &App, from: u64, name: &str, a: &Value) -> Result<String, Stri
             for (page, new) in boards {
                 place_artboards(&d, &page, &mut edits, &new);
             }
-            let n = app.apply_synced(file, from, edits);
+            let n = apply(edits);
             return Ok(json!({ "created": created, "edits": n }).to_string());
         }
         "move_nodes" => {
@@ -788,8 +872,21 @@ fn call_text(app: &App, from: u64, name: &str, a: &Value) -> Result<String, Stri
         "get_jsx" => return Ok(doc::to_jsx(&d, &node("nodeId")?, 0)),
         _ => return Err(format!("Unknown tool {name}")),
     };
-    let n = app.apply_synced(file, from, edits);
+    let n = apply(edits);
     Ok(format!("Applied {n} edits"))
+}
+
+/// The layers in frame `id` that take its text style `key`, as in CSS: texts that have none, or the one the frame
+/// had until now.
+fn inheriting(d: &Value, id: &str, key: &str) -> Vec<String> {
+    let was = &d["nodes"][id]["styles"][key];
+    let mut inside = doc::subtree(d, id);
+    inside.retain(|n| {
+        let own = &d["nodes"][n]["styles"][key];
+        let text = d["nodes"][n]["textValue"].is_string();
+        n != id && (own.is_null() && text || !own.is_null() && own == was)
+    });
+    inside
 }
 
 /// Edits that style `words`, everywhere they are in text layer `id`.
