@@ -39,9 +39,17 @@ fn save(file: &str, bytes: &[u8], shown: Option<f32>) -> Option<String> {
     let ext = match image::guess_format(bytes) {
         Ok(image::ImageFormat::Png) => "png",
         Ok(image::ImageFormat::Jpeg) => "jpg",
-        _ => return server::save_asset(file, &svg_png(bytes, shown)?.0, "png"),
+        _ => return keep_drawing(file, &svg_png(bytes, shown)?.0, bytes),
     };
     server::save_asset(file, bytes, ext)
+}
+
+/// Saves an SVG's PNG, and the SVG itself beside it under the same name, for exports to code. Returns the PNG's
+/// address.
+pub fn keep_drawing(file: &str, png: &[u8], svg: &[u8]) -> Option<String> {
+    let url = server::save_asset(file, png, "png")?;
+    let _ = std::fs::write(server::asset_path(&url)?.with_extension("svg"), svg);
+    Some(url)
 }
 
 /// `data:[type][;base64],…` → its bytes.
@@ -239,9 +247,10 @@ pub fn drawing(
     styles.insert("backgroundSize".into(), json!(fit));
 }
 
-/// `svg` with every stroke width divided by `by`.
+/// `svg` with every stroke width divided by `by`, and scaling like the rest of it.
 fn thinner(svg: &str, by: f64) -> String {
     const WIDTH: &str = "stroke-width=\"";
+    let svg = svg.replace("vector-effect=\"non-scaling-stroke\"", "");
     let mut parts = svg.split(WIDTH);
     let mut out = parts.next().unwrap_or("").to_string();
     for part in parts {

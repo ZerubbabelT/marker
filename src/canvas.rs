@@ -426,6 +426,14 @@ impl PageLayout {
         self.index.get(id).map(|&i| self.items[i].rect)
     }
 
+    /// Where `left: 0; top: 0` is in a layer: past its border. The page's own is its origin.
+    pub fn inside(&self, id: &str) -> Pos2 {
+        self.index.get(id).map_or(Pos2::ZERO, |&i| {
+            let [top, _, _, left] = borders(&self.items[i].styles);
+            self.items[i].rect.min + Vec2::new(left, top)
+        })
+    }
+
     /// Updates moved/selected subtrees without rebuilding the whole Taffy layout.
     /// The document layout is rebuilt after the gesture commits.
     pub fn preview_translate(&mut self, doc: &Value, ids: &[String], delta: Vec2) {
@@ -635,9 +643,23 @@ fn dim(v: Option<&Value>) -> Dimension {
     }
 }
 
-/// Where a text layer's text goes: its box less the padding.
+/// How wide each border is: top, right, bottom, left. They take up room, as in a browser.
+pub fn borders(s: &Map<String, Value>) -> [f32; 4] {
+    ["borderTop", "borderRight", "borderBottom", "borderLeft"].map(|side| {
+        let css = s.get(side).or(s.get("border")).and_then(|v| v.as_str());
+        css.map_or(0.0, |b| border(b).0)
+    })
+}
+
+/// Padding and border together: from a layer's edge to what's in it.
+pub fn insets(s: &Map<String, Value>) -> [f32; 4] {
+    let (p, b) = (padding(s), borders(s));
+    std::array::from_fn(|i| p[i] + b[i])
+}
+
+/// Where a text layer's text goes: its box less the border and padding.
 pub fn content_box(s: &Map<String, Value>, r: Rect) -> Rect {
-    let [t, right, b, l] = padding(s);
+    let [t, right, b, l] = insets(s);
     Rect::from_min_max(r.min + Vec2::new(l, t), r.max - Vec2::new(right, b))
 }
 
@@ -1401,7 +1423,9 @@ pub fn text_lines(g: &Galley) -> Vec<(Rect, Color32)> {
             for (on, up) in [(run.look.underline, -0.11), (run.look.strike, 0.27)] {
                 if on {
                     let min = Pos2::new(row.x + run.x, row.baseline - up * size);
-                    let line = Rect::from_min_size(min, Vec2::new(run.width, size * 0.065));
+                    // Thinner than a pixel it comes and goes with the zoom.
+                    let high = (size * 0.065).max(1.0);
+                    let line = Rect::from_min_size(min, Vec2::new(run.width, high));
                     out.push((line, run.look.color));
                 }
             }
@@ -1510,13 +1534,14 @@ fn taffy_style(s: &Map<String, Value>, root: bool, text: bool) -> Style {
     if !root {
         st.margin = margin(s);
     }
-    let [t, r, b, l] = padding(s);
-    st.padding = taffy::Rect {
+    let sides = |[t, r, b, l]: [f32; 4]| taffy::Rect {
         top: LengthPercentage::length(t),
         right: LengthPercentage::length(r),
         bottom: LengthPercentage::length(b),
         left: LengthPercentage::length(l),
     };
+    st.padding = sides(padding(s));
+    st.border = sides(borders(s));
     st.size = Size {
         width: dim(s.get("width")),
         height: dim(s.get("height")),
@@ -1538,6 +1563,8 @@ fn taffy_style(s: &Map<String, Value>, root: bool, text: bool) -> Style {
     st.flex_shrink = s.get("flexShrink").and_then(num).unwrap_or(shrink);
     st.flex_basis = s.get("flexBasis").map_or(basis, |v| dim(Some(v)));
     crate::grid::style(&mut st, s);
+    // Absolute layers go by the layer they're in, not by the nearest one that isn't `static`.
+    st.position = Position::Relative;
     if !root && s.get("position").and_then(|v| v.as_str()) == Some("absolute") {
         st.position = Position::Absolute;
         let inset = |k: &str| side(s.get(k));
@@ -1596,7 +1623,7 @@ fn layout_root(doc: &Value, kids: &HashMap<String, Vec<String>>, root: &str, out
                 };
                 let s = resolve(styles(doc, id), &tokens);
                 let baseline = std::cell::Cell::new(0.0);
-                let top = padding(&s)[0];
+                let top = insets(&s)[0];
                 let mut out = taffy::compute_leaf_layout(
                     known,
                     style,

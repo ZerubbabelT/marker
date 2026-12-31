@@ -2,6 +2,7 @@ mod agent;
 mod app;
 mod canvas;
 mod check;
+mod code;
 mod doc;
 mod draw;
 mod editor;

@@ -341,8 +341,10 @@ pub fn sweep_unused() -> usize {
                 .metadata()
                 .and_then(|m| m.modified())
                 .is_ok_and(|t| t.elapsed().is_ok_and(|a| a.as_secs() > 7 * 86400));
+            // A drawing's SVG is there for as long as its PNG is.
+            let of = name.strip_suffix(".svg").map(|n| format!("{n}.png"));
             if old
-                && !used.contains(&format!("{f}/{name}"))
+                && !used.contains(&format!("{f}/{}", of.as_ref().unwrap_or(&name)))
                 && std::fs::remove_file(asset.path()).is_ok()
             {
                 removed += 1;

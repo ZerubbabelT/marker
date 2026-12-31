@@ -324,7 +324,7 @@ fn ready(face: Face, installed_here: bool) -> bool {
     }
     // Fetched before.
     if let Ok(bytes) = std::fs::read(file(face)) {
-        add(bytes);
+        add(face, bytes);
         all.insert(face, State::Ready);
         return true;
     }
@@ -337,7 +337,7 @@ fn ready(face: Face, installed_here: bool) -> bool {
         let got = fetch(face);
         let state = match got {
             Ok(bytes) => {
-                add(bytes);
+                add(face, bytes);
                 State::Ready
             }
             Err(e) => {
@@ -354,7 +354,49 @@ fn ready(face: Face, installed_here: bool) -> bool {
     false
 }
 
-fn add(bytes: Vec<u8>) {
+/// The font file under the family name and weight it was asked for by. In its own words Barlow's Semi Bold is a
+/// family called "Barlow SemiBold", which nothing asking for Barlow finds.
+fn named(mut font: Vec<u8>, face: Face) -> Option<Vec<u8>> {
+    let mut names: Vec<u8> = [0u16, 2, 30].iter().flat_map(|n| n.to_be_bytes()).collect();
+    let mut text = vec![];
+    // Family, and the PostScript name; both as Windows, UTF-16, US English.
+    for (id, name) in [
+        (1u16, face.family.to_string()),
+        (
+            6,
+            format!("{}-{}", face.family.replace(' ', ""), face.weight),
+        ),
+    ] {
+        let name: Vec<u8> = name.encode_utf16().flat_map(u16::to_be_bytes).collect();
+        let record = [3, 1, 0x409, id, name.len() as u16, text.len() as u16];
+        names.extend(record.iter().flat_map(|n| n.to_be_bytes()));
+        text.extend(name);
+    }
+    names.extend(text);
+    font.resize(font.len().next_multiple_of(4), 0);
+    let end = font.len() as u32;
+    let tables = u16::from_be_bytes(font.get(4..6)?.try_into().ok()?);
+    for at in (0..usize::from(tables)).map(|i| 12 + i * 16) {
+        match font.get(at..at + 4)? {
+            b"name" => {
+                let place = [end, names.len() as u32].map(u32::to_be_bytes).concat();
+                font.get_mut(at + 8..at + 16)?.copy_from_slice(&place);
+            }
+            b"OS/2" => {
+                let start =
+                    u32::from_be_bytes(font.get(at + 8..at + 12)?.try_into().ok()?) as usize;
+                let weight = font.get_mut(start + 4..start + 6)?;
+                weight.copy_from_slice(&face.weight.to_be_bytes());
+            }
+            _ => {}
+        }
+    }
+    font.extend(names);
+    Some(font)
+}
+
+fn add(face: Face, bytes: Vec<u8>) {
+    let bytes = named(bytes.clone(), face).unwrap_or(bytes);
     crate::text::add_font(crate::text::NewFont::Fetched(bytes.clone()));
     new_fonts().push(bytes);
     COUNT.fetch_add(1, Ordering::AcqRel);

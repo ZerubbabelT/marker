@@ -987,7 +987,13 @@ fn copy_as(
             2 => Some(
                 tab.top_selected()
                     .iter()
-                    .map(|id| crate::tailwind::to_react(&tab.doc, id))
+                    .map(|id| {
+                        let code = crate::code::react(&tab.doc, id, true);
+                        match code.needs.as_str() {
+                            "" => code.module,
+                            needs => format!("/*\n{}*/\n\n{}", needs, code.module),
+                        }
+                    })
                     .collect::<Vec<_>>()
                     .join("\n"),
             ),

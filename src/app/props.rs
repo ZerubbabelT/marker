@@ -865,7 +865,7 @@ fn properties(
     let root = tab.is_root(id);
     let text = tab.is_text(id);
     let absolute = s.get("position").and_then(|v| v.as_str()) == Some("absolute");
-    let parent_rect = canvas::parent_of(&tab.doc, id).and_then(|p| tab.layout.rect(&p));
+    let base = canvas::parent_of(&tab.doc, id).map_or(Pos2::ZERO, |p| tab.layout.inside(&p));
     let in_grid = !root
         && !absolute
         && canvas::parent_of(&tab.doc, id)
@@ -876,7 +876,7 @@ fn properties(
     let mut col = v_flex().children(component_section(ws, id, cx));
 
     // Layout
-    let rel = rect.min - parent_rect.map_or(Pos2::ZERO, |p| p.min);
+    let rel = rect.min - base;
     let mut pos_row = h_flex().gap_2();
     for (k, label, v) in [("left", "X", rel.x), ("top", "Y", rel.y)] {
         let cur = fmt_num(s.get(k).and_then(canvas::num).unwrap_or(v));

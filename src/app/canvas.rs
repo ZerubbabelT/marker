@@ -463,8 +463,8 @@ impl Workspace {
                     if let Some((id, k)) = anchor {
                         Some(Drag::PathPoint { id, k, start })
                     } else if let (Some(h), Some(id)) = (sel_handle, tab.selection.clone()) {
-                        let parent =
-                            canvas::parent_of(&tab.doc, &id).and_then(|p| tab.layout.rect(&p));
+                        let base = canvas::parent_of(&tab.doc, &id)
+                            .map_or(Pos2::ZERO, |p| tab.layout.inside(&p));
                         let others = tab.snap_targets(std::slice::from_ref(&id));
                         let xf = tab.layout.xf(&id);
                         Some(Drag::Resize {
@@ -472,7 +472,7 @@ impl Workspace {
                             id,
                             handle: h,
                             start: xf.inverse().apply(start),
-                            parent,
+                            base,
                             others,
                             xf,
                         })
@@ -639,7 +639,7 @@ impl Workspace {
                 handle,
                 start,
                 rect: r0,
-                parent,
+                base,
                 others,
                 xf,
             } => {
@@ -702,7 +702,7 @@ impl Workspace {
                     1 => r.max.y = (r.max.y + s.y).max(r.min.y + 1.0),
                     _ => {}
                 }
-                let (id, handle, parent) = (id.clone(), *handle, *parent);
+                let (id, handle, base) = (id.clone(), *handle, *base);
                 let st = canvas::styles(&tab.doc, &id);
                 let positioned = tab.is_root(&id)
                     || st.get("position").and_then(|v| v.as_str()) == Some("absolute");
@@ -714,7 +714,6 @@ impl Workspace {
                     n["height"] = json!(r.height().round());
                 }
                 if positioned {
-                    let base = parent.map_or(Pos2::ZERO, |p| p.min);
                     n["left"] = json!((r.min.x - base.x).round());
                     n["top"] = json!((r.min.y - base.y).round());
                 }
