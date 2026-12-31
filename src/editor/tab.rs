@@ -1369,24 +1369,8 @@ impl Tab {
 
     /// An SVG file as an image layer: drawn at 2× for sharpness, placed at its own size.
     pub fn add_svg(&mut self, srv: &server::App, svg: &[u8], at: Pos2, label: &str) -> bool {
-        let Ok(tree) = resvg::usvg::Tree::from_data(svg, &resvg::usvg::Options::default()) else {
-            return false;
-        };
-        let k = svg_scale(tree.size().width(), tree.size().height());
-        let size = tree.size().to_int_size().scale_by(k);
-        let Some(mut pixmap) =
-            size.and_then(|s| resvg::tiny_skia::Pixmap::new(s.width(), s.height()))
-        else {
-            return false;
-        };
-        resvg::render(
-            &tree,
-            resvg::tiny_skia::Transform::from_scale(k, k),
-            &mut pixmap.as_mut(),
-        );
-        pixmap
-            .encode_png()
-            .is_ok_and(|png| self.add_image_as(srv, &png, at, 1.0 / k, label))
+        crate::images::svg_png(svg, None)
+            .is_some_and(|(png, k)| self.add_image_as(srv, &png, at, 1.0 / k, label))
     }
 
     /// `scale`: layer size per image pixel (½ for a 2× raster).
@@ -1458,6 +1442,7 @@ impl Tab {
                 at += Vec2::splat(40.0);
             }
         }
+        crate::images::keep(&self.file, &d, &mut edits);
         self.commit(srv, edits);
         self.expanded.insert(parent);
         self.set_selected(roots);
@@ -1802,20 +1787,4 @@ pub fn clip_from_text(srv: &server::App, text: &str) -> Option<Value> {
     Some(clip_of(&file, &doc, &roots, |r| {
         layout.rect(r).unwrap_or(Rect::ZERO)
     }))
-}
-
-/// How much to scale an SVG when rasterizing it: 2× for sharpness, but no side past 8192 px, since a huge
-/// viewBox would otherwise allocate gigabytes (or fail) on import.
-fn svg_scale(w: f32, h: f32) -> f32 {
-    (8192.0 / w.max(h).max(1.0)).min(2.0)
-}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn huge_svgs_rasterize_at_a_capped_size() {
-        assert_eq!(super::svg_scale(24.0, 24.0), 2.0);
-        let k = super::svg_scale(100_000.0, 50.0);
-        assert!(100_000.0 * k <= 8192.0, "{k}");
-    }
 }

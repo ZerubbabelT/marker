@@ -1142,7 +1142,10 @@ fn properties(
     if text {
         col = col.child(typography(ws, id, &s, window, cx));
     } else {
-        let cur = fmt_num(s.get("borderRadius").and_then(canvas::num).unwrap_or(0.0));
+        let cur = match s.get("borderRadius") {
+            Some(Value::String(v)) if canvas::num(&json!(v)).is_none() => v.clone(), // "8px 8px 0 0", "50%"
+            v => fmt_num(v.and_then(canvas::num).unwrap_or(0.0)),
+        };
         let (el, typed) = ws.input(&format!("{id}:radius"), "", &cur, window, cx);
         if let Some(n) = typed {
             ws.set(id, "borderRadius", Some(parse_value(&n)), cx);

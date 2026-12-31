@@ -1,6 +1,8 @@
 //! Offscreen rendering without a window or GPU (MCP `get_screenshot`, `get_computed_styles`, exports): the canvas
 //! is laid out and painted exactly as on screen, then rasterized with resvg.
-use crate::draw::{Painter, Shape, Stroke, StrokeKind, esc, paint_attr, shape_svg};
+use crate::draw::{
+    CornerRadius, Painter, Shape, Stroke, StrokeKind, esc, paint_attr, rrect, shape_svg,
+};
 use crate::geom::{Pos2, Rect, Vec2};
 use crate::text::Align;
 use crate::{
@@ -114,21 +116,23 @@ fn svg_now(doc: &Value, id: &str, file: bool) -> Option<String> {
             for it in layout.items.iter().filter(|it| sub.contains(&it.id)) {
                 let s = &it.styles;
                 let r = it.rect.translate(-root.min.to_vec2());
-                let rad = s
-                    .get("borderRadius")
-                    .and_then(canvas::num)
-                    .unwrap_or(0.0)
-                    .min(r.width().min(r.height()) / 2.0)
-                    .max(0.0);
-                let shape = |r: Rect, rad: f32| {
+                let rad = canvas::radius(s, 1.0, r);
+                let place = |r: Rect| {
                     format!(
-                        r#"x="{}" y="{}" width="{}" height="{}" rx="{}""#,
+                        r#"x="{}" y="{}" width="{}" height="{}""#,
                         n(r.min.x),
                         n(r.min.y),
                         n(r.width()),
-                        n(r.height()),
-                        n(rad)
+                        n(r.height())
                     )
+                };
+                // The element's name and shape: a rect, or a path if its corners differ.
+                let shape = |r: Rect, rad: CornerRadius| {
+                    if rad == CornerRadius::same(rad.nw) {
+                        format!(r#"rect {} rx="{}""#, place(r), n(rad.nw))
+                    } else {
+                        format!(r#"path d="{}""#, rrect(r, rad))
+                    }
                 };
                 let col = |v: &str| canvas::color(v, &tokens).map(|c| c.gamma_multiply(it.opacity));
                 let mut g = String::new();
@@ -155,9 +159,7 @@ fn svg_now(doc: &Value, id: &str, file: bool) -> Option<String> {
                 let add_shadows =
                     |inset: bool, g: &mut String, defs: &mut String, k: &mut usize| {
                         for l in layers.iter().flatten().rev().filter(|l| l.inset == inset) {
-                            if let Some(s) =
-                                col(&l.color).and_then(|c| l.shape(r, rad.into(), 1.0, c))
-                            {
+                            if let Some(s) = col(&l.color).and_then(|c| l.shape(r, rad, 1.0, c)) {
                                 shape_svg(&s, &pre, g, defs, k, &mut HashMap::new());
                             }
                         }
@@ -169,7 +171,7 @@ fn svg_now(doc: &Value, id: &str, file: bool) -> Option<String> {
                     .and_then(|v| v.as_str())
                     .and_then(col)
                 {
-                    g += &format!(r#"<rect {} {}/>"#, shape(r, rad), paint_attr("fill", c));
+                    g += &format!(r#"<{} {}/>"#, shape(r, rad), paint_attr("fill", c));
                 }
                 let node = &doc["nodes"][it.id.as_str()];
                 for shape in canvas::path_shapes(it, node, r, 1.0, &tokens) {
@@ -212,24 +214,35 @@ fn svg_now(doc: &Value, id: &str, file: bool) -> Option<String> {
                                 n(p2.y)
                             );
                         }
-                        g += &format!(r#"<rect {} fill="url(#{pre}g{k})"/>"#, shape(r, rad));
+                        g += &format!(r#"<{} fill="url(#{pre}g{k})"/>"#, shape(r, rad));
                     } else if let Some(uri) = canvas::image_url(layer).and_then(data_uri) {
                         let fit = match s
                             .get("backgroundSize")
                             .and_then(|v| v.as_str())
                             .unwrap_or("cover")
                         {
-                            "cover" => "xMidYMid slice",
-                            "contain" => "xMidYMid meet",
-                            _ => "none",
+                            "cover" => " slice",
+                            "contain" => " meet",
+                            _ => "",
+                        };
+                        // ponytail: SVG only knows the ends and the middle, so 20% becomes 0%.
+                        let end = |v: f32| match v {
+                            v if v < 0.25 => "Min",
+                            v if v > 0.75 => "Max",
+                            _ => "Mid",
+                        };
+                        let at = canvas::image_position(s);
+                        let fit = match fit {
+                            "" => "none".to_string(),
+                            fit => format!("x{}Y{}{fit}", end(at.x), end(at.y)),
                         };
                         defs += &format!(
-                            r#"<clipPath id="{pre}i{k}"><rect {}/></clipPath>"#,
+                            r#"<clipPath id="{pre}i{k}"><{}/></clipPath>"#,
                             shape(r, rad)
                         );
                         g += &format!(
                             r#"<image {} href="{uri}" preserveAspectRatio="{fit}" clip-path="url(#{pre}i{k})" opacity="{}"/>"#,
-                            shape(r, 0.0).replace(r#" rx="0""#, ""),
+                            place(r),
                             n(it.opacity)
                         );
                     }
@@ -282,14 +295,20 @@ fn svg_now(doc: &Value, id: &str, file: bool) -> Option<String> {
                     g += &out;
                 }
                 let mut edges = String::new();
+                for (line, c) in canvas::side_borders(s, r, 1.0) {
+                    if let Some(c) = col(&c) {
+                        let fill = paint_attr("fill", c);
+                        edges += &format!(r#"<{} {fill}/>"#, shape(line, 0.0.into()));
+                    }
+                }
                 for (key, out) in [("border", -1.0), ("outline", 1.0)] {
                     if let Some(b) = s.get(key).and_then(|v| v.as_str()) {
                         let (w, c) = canvas::border(b);
                         if let Some(c) = col(&c) {
                             let rr = r.expand(out * w / 2.0);
                             edges += &format!(
-                                r#"<rect {} fill="none" {} stroke-width="{}"/>"#,
-                                shape(rr, (rad + out * w / 2.0).max(0.0)),
+                                r#"<{} fill="none" {} stroke-width="{}"/>"#,
+                                shape(rr, rad.grow(out * w / 2.0)),
                                 paint_attr("stroke", c),
                                 n(w)
                             );

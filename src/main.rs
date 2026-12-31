@@ -1,6 +1,7 @@
 mod agent;
 mod app;
 mod canvas;
+mod check;
 mod doc;
 mod draw;
 mod editor;
@@ -9,6 +10,7 @@ mod fonts;
 mod geom;
 mod host;
 mod html;
+mod images;
 mod mcp;
 mod render;
 mod rich;

@@ -637,34 +637,92 @@ pub fn content_box(s: &Map<String, Value>, r: Rect) -> Rect {
     Rect::from_min_max(r.min + Vec2::new(l, t), r.max - Vec2::new(right, b))
 }
 
+/// The parts of a shorthand like `padding: 8px 16px` (one to four of them), as top, right, bottom, left.
+fn four(v: &Value) -> Option<[Value; 4]> {
+    let parts: Vec<Value> = match v {
+        Value::String(t) => t.split_whitespace().map(|x| x.into()).collect(),
+        v => vec![v.clone()],
+    };
+    let at = |i: usize| parts[i].clone();
+    Some(match parts.len() {
+        1 => [at(0), at(0), at(0), at(0)],
+        2 => [at(0), at(1), at(0), at(1)],
+        3 => [at(0), at(1), at(2), at(1)],
+        4 => [at(0), at(1), at(2), at(3)],
+        _ => return None,
+    })
+}
+
 /// CSS `padding` shorthand (1–4 values) plus per-side overrides. Order: top, right, bottom, left.
 pub fn padding(s: &Map<String, Value>) -> [f32; 4] {
-    let mut p = [0.0; 4];
-    if let Some(v) = s.get("padding") {
-        let parts: Vec<f32> = match v {
-            Value::String(t) => t
-                .split_whitespace()
-                .filter_map(|x| num(&Value::String(x.into())))
-                .collect(),
-            v => num(v).into_iter().collect(),
-        };
-        p = match parts[..] {
-            [a] => [a; 4],
-            [v, h] => [v, h, v, h],
-            [t, h, b] => [t, h, b, h],
-            [t, r, b, l] => [t, r, b, l],
-            _ => p,
-        };
+    let all = s.get("padding").and_then(four).unwrap_or_default();
+    let sides = ["paddingTop", "paddingRight", "paddingBottom", "paddingLeft"];
+    std::array::from_fn(|i| {
+        let side = s.get(sides[i]).and_then(num);
+        side.or_else(|| num(&all[i])).unwrap_or(0.0)
+    })
+}
+
+/// A length or percentage, else `auto`.
+fn side(v: Option<&Value>) -> LengthPercentageAuto {
+    let v = v.unwrap_or(&Value::Null);
+    let percent = v.as_str().and_then(|s| s.trim().strip_suffix('%'));
+    match percent.and_then(|p| p.parse::<f32>().ok()) {
+        Some(p) => LengthPercentageAuto::percent(p / 100.0),
+        None => num(v).map_or(LengthPercentageAuto::auto(), LengthPercentageAuto::length),
     }
-    for (i, k) in ["paddingTop", "paddingRight", "paddingBottom", "paddingLeft"]
-        .iter()
-        .enumerate()
-    {
-        if let Some(v) = s.get(*k).and_then(num) {
-            p[i] = v;
+}
+
+/// CSS `margin`, like `padding`; `auto` takes the space that's left.
+fn margin(s: &Map<String, Value>) -> taffy::Rect<LengthPercentageAuto> {
+    let all = s.get("margin").and_then(four).unwrap_or_default();
+    let sides = ["marginTop", "marginRight", "marginBottom", "marginLeft"];
+    let [top, right, bottom, left] = std::array::from_fn(|i| {
+        let v = s.get(sides[i]).filter(|v| !v.is_null()).unwrap_or(&all[i]);
+        match v {
+            Value::Null => LengthPercentageAuto::length(0.0),
+            v => side(Some(v)),
+        }
+    });
+    taffy::Rect {
+        left,
+        right,
+        top,
+        bottom,
+    }
+}
+
+/// `aspectRatio`: 1.5, "16/9" or "16 / 9".
+fn ratio(v: &Value) -> Option<f32> {
+    let r = match v.as_str().and_then(|s| s.split_once('/')) {
+        Some((w, h)) => w.trim().parse::<f32>().ok()? / h.trim().parse::<f32>().ok()?,
+        None => num(v)?,
+    };
+    Some(r).filter(|r| r.is_finite() && *r > 0.0)
+}
+
+/// `flex: 1`, `flex: 0 0 240px`, `flex: none` → grow, shrink, basis.
+fn flex_parts(v: &Value) -> Option<(f32, f32, Dimension)> {
+    let text = match v {
+        Value::String(s) => s.trim().to_string(),
+        v => num(v)?.to_string(),
+    };
+    match text.as_str() {
+        "none" => return Some((0.0, 0.0, Dimension::auto())),
+        "auto" => return Some((1.0, 1.0, Dimension::auto())),
+        _ => {}
+    }
+    // Plain numbers are grow and shrink; what has a unit is the basis, 0 if it isn't there.
+    let (mut factors, mut basis) = (vec![], None);
+    for part in text.split_whitespace() {
+        match part.parse::<f32>() {
+            Ok(n) if factors.len() < 2 => factors.push(n),
+            _ => basis = Some(dim(Some(&part.into()))),
         }
     }
-    p
+    let grow = factors.first().copied().unwrap_or(1.0);
+    let shrink = factors.get(1).copied().unwrap_or(1.0);
+    Some((grow, shrink, basis.unwrap_or(Dimension::percent(0.0))))
 }
 
 fn align(v: Option<&Value>) -> Option<AlignItems> {
@@ -827,7 +885,7 @@ pub fn color(s: &str, tokens: &Map<String, Value>) -> Option<Color32> {
 // ---------- background images: gradients and url() ----------
 
 /// Split CSS where `sep` holds, but not inside brackets like `rgba(...)`.
-fn split_top(s: &str, sep: fn(char) -> bool) -> Vec<&str> {
+pub fn split_top(s: &str, sep: fn(char) -> bool) -> Vec<&str> {
     let (mut out, mut depth, mut start) = (vec![], 0, 0);
     for (i, c) in s.char_indices() {
         match c {
@@ -1076,8 +1134,39 @@ fn texture(url: &str) -> Option<std::sync::Arc<crate::draw::Image>> {
     })
 }
 
+/// `backgroundPosition`: which part of an image shows, 0 (left, top) to 1 (right, bottom). The middle if it isn't set.
+pub fn image_position(s: &Map<String, Value>) -> Vec2 {
+    let mut at = [None, None];
+    let words = s.get("backgroundPosition").and_then(|v| v.as_str());
+    for w in words.unwrap_or("").split_whitespace() {
+        let (axis, v) = match w {
+            "left" => (Some(0), 0.0),
+            "right" => (Some(0), 1.0),
+            "top" => (Some(1), 0.0),
+            "bottom" => (Some(1), 1.0),
+            "center" => (None, 0.5),
+            w => match w.strip_suffix('%').and_then(|p| p.parse::<f32>().ok()) {
+                Some(p) => (None, p / 100.0),
+                None => continue,
+            },
+        };
+        // "50% 20%" goes by order, and "top center" by name.
+        let axis = axis.unwrap_or(usize::from(at[0].is_some()));
+        at[axis] = Some(v);
+    }
+    Vec2::new(at[0].unwrap_or(0.5), at[1].unwrap_or(0.5))
+}
+
 /// Draw an image fill with `backgroundSize` cover (default), contain, or anything else = stretch.
-fn paint_image(p: &Painter, url: &str, fit: &str, rect: Rect, r: CornerRadius, opacity: f32) {
+fn paint_image(
+    p: &Painter,
+    url: &str,
+    fit: &str,
+    at: Vec2,
+    rect: Rect,
+    r: CornerRadius,
+    opacity: f32,
+) {
     let Some(tex) = texture(url) else {
         p.rect_filled(rect, r, Color32::from_gray(200).gamma_multiply(opacity));
         return;
@@ -1088,12 +1177,15 @@ fn paint_image(p: &Painter, url: &str, fit: &str, rect: Rect, r: CornerRadius, o
     let (dest, uv) = match fit {
         "contain" => {
             let k = (rect.width() / size.x).min(rect.height() / size.y);
-            (Rect::from_center_size(rect.center(), size * k), full)
+            let room = rect.size() - size * k;
+            let min = rect.min + Vec2::new(room.x * at.x, room.y * at.y);
+            (Rect::from_min_size(min, size * k), full)
         }
         "cover" | "" => {
             let k = (rect.width() / size.x).max(rect.height() / size.y);
             let shown = Vec2::new(rect.width() / (size.x * k), rect.height() / (size.y * k));
-            (rect, Rect::from_center_size(Pos2::new(0.5, 0.5), shown))
+            let min = Pos2::new((1.0 - shown.x) * at.x, (1.0 - shown.y) * at.y);
+            (rect, Rect::from_min_size(min, shown))
         }
         _ => (rect, full),
     };
@@ -1126,6 +1218,7 @@ fn paint_background_image(
                 s.get("backgroundSize")
                     .and_then(|v| v.as_str())
                     .unwrap_or(""),
+                image_position(s),
                 rect,
                 r,
                 opacity,
@@ -1157,6 +1250,31 @@ pub fn border(v: &str) -> (f32, String) {
         }
     }
     (width, color)
+}
+
+/// The lines of `borderTop` and the other sides inside `r`, each with its color.
+// ponytail: straight to the corner, also on a rounded box.
+pub fn side_borders(s: &Map<String, Value>, r: Rect, zoom: f32) -> Vec<(Rect, String)> {
+    let line = |k: &str| {
+        let (w, c) = border(s.get(k)?.as_str()?);
+        Some((w * zoom, c)).filter(|(w, _)| *w > 0.0)
+    };
+    let mut out = vec![];
+    let mut add = |k: &str, at: &dyn Fn(f32) -> Rect| out.extend(line(k).map(|(w, c)| (at(w), c)));
+    let (min, max) = (r.min, r.max);
+    add("borderTop", &|w| {
+        Rect::from_min_max(min, Pos2::new(max.x, min.y + w))
+    });
+    add("borderRight", &|w| {
+        Rect::from_min_max(Pos2::new(max.x - w, min.y), max)
+    });
+    add("borderBottom", &|w| {
+        Rect::from_min_max(Pos2::new(min.x, max.y - w), max)
+    });
+    add("borderLeft", &|w| {
+        Rect::from_min_max(min, Pos2::new(min.x + w, max.y))
+    });
+    out
 }
 
 /// `old` with another width and color, keeping its line style.
@@ -1322,6 +1440,8 @@ pub fn galley(
 ) -> std::sync::Arc<Galley> {
     let text = node["textValue"].as_str().unwrap_or("");
     let layer = look(s, tokens, opacity);
+    let one_line = s.get("whiteSpace").is_some_and(|v| v == "nowrap");
+    let wrap = if one_line { f32::INFINITY } else { wrap };
     let mut runs = vec![];
     if node["spans"].is_array() {
         for run in crate::rich::spans(node) {
@@ -1374,11 +1494,19 @@ fn taffy_style(s: &Map<String, Value>, root: bool, text: bool) -> Style {
     } else {
         FlexWrap::NoWrap
     };
-    let g = s.get("gap").and_then(num).unwrap_or(0.0);
-    st.gap = Size {
-        width: LengthPercentage::length(s.get("columnGap").and_then(num).unwrap_or(g)),
-        height: LengthPercentage::length(s.get("rowGap").and_then(num).unwrap_or(g)),
+    // "row column", or one for both.
+    let [row, column, ..] = s.get("gap").and_then(four).unwrap_or_default();
+    let gap = |k: &str, both: Value| {
+        let own = s.get(k).and_then(num);
+        LengthPercentage::length(own.or_else(|| num(&both)).unwrap_or(0.0))
     };
+    st.gap = Size {
+        width: gap("columnGap", column),
+        height: gap("rowGap", row),
+    };
+    if !root {
+        st.margin = margin(s);
+    }
     let [t, r, b, l] = padding(s);
     st.padding = taffy::Rect {
         top: LengthPercentage::length(t),
@@ -1402,19 +1530,28 @@ fn taffy_style(s: &Map<String, Value>, root: bool, text: bool) -> Style {
             dim(s.get("height"))
         },
     };
-    st.flex_grow = s.get("flexGrow").and_then(num).unwrap_or(0.0);
-    st.flex_shrink = s.get("flexShrink").and_then(num).unwrap_or(1.0);
+    st.min_size = Size {
+        width: side(s.get("minWidth")),
+        height: side(s.get("minHeight")),
+    };
+    st.max_size = Size {
+        width: side(s.get("maxWidth")),
+        height: side(s.get("maxHeight")),
+    };
+    st.aspect_ratio = s.get("aspectRatio").and_then(ratio);
+    let (grow, shrink, basis) =
+        s.get("flex")
+            .and_then(flex_parts)
+            .unwrap_or((0.0, 1.0, Dimension::auto()));
+    st.flex_grow = s.get("flexGrow").and_then(num).unwrap_or(grow);
+    st.flex_shrink = s.get("flexShrink").and_then(num).unwrap_or(shrink);
+    st.flex_basis = s.get("flexBasis").map_or(basis, |v| dim(Some(v)));
     st.align_items = align(s.get("alignItems")).unwrap_or(AlignItems::NORMAL);
     st.align_self = align(s.get("alignSelf"));
     st.justify_content = justify(s.get("justifyContent")).unwrap_or(JustifyContent::NORMAL);
     if !root && s.get("position").and_then(|v| v.as_str()) == Some("absolute") {
         st.position = Position::Absolute;
-        let inset = |k: &str| {
-            s.get(k)
-                .and_then(num)
-                .map(LengthPercentageAuto::length)
-                .unwrap_or(LengthPercentageAuto::auto())
-        };
+        let inset = |k: &str| side(s.get(k));
         st.inset = taffy::Rect {
             left: inset("left"),
             top: inset("top"),
@@ -1427,6 +1564,13 @@ fn taffy_style(s: &Map<String, Value>, root: bool, text: bool) -> Style {
 
 fn visible(doc: &Value, id: &str) -> bool {
     doc["nodes"][id]["isVisible"].as_bool() != Some(false) && doc["nodes"][id].is_object()
+}
+
+/// Lay out one top-level node.
+pub fn layout_artboard(doc: &Value, root: &str) -> PageLayout {
+    let mut out = PageLayout::default();
+    layout_root(doc, &doc::child_index(doc), root, &mut out);
+    out
 }
 
 /// Lay out every top-level node on `page` (artboards are positioned by their left/top).
@@ -1484,8 +1628,15 @@ fn layout_root(doc: &Value, kids: &HashMap<String, Vec<String>>, root: &str, out
                             1.0,
                         );
                         baseline.set(g.rows.first().map_or(0.0, |r| r.baseline));
+                        // Text that wraps takes all the width it may, not just its longest line's.
+                        let lines = doc["nodes"][id.as_str()]["textValue"].as_str();
+                        let lines = lines.map_or(1, |t| t.split('\n').count());
+                        let wide = match avail.width {
+                            AvailableSpace::Definite(w) if g.rows.len() > lines => w,
+                            _ => g.size().x.ceil(),
+                        };
                         Size {
-                            width: known.width.unwrap_or(g.size().x.ceil()),
+                            width: known.width.unwrap_or(wide),
                             height: known.height.unwrap_or(g.size().y.ceil()),
                         }
                     },
@@ -1620,9 +1771,24 @@ impl Cam {
     }
 }
 
-fn radius(s: &Map<String, Value>, zoom: f32, rect: Rect) -> CornerRadius {
-    let r = s.get("borderRadius").and_then(num).unwrap_or(0.0) * zoom;
-    CornerRadius::same(r.min(rect.width().min(rect.height()) / 2.0).max(0.0))
+pub fn radius(s: &Map<String, Value>, zoom: f32, rect: Rect) -> CornerRadius {
+    let most = rect.width().min(rect.height()) / 2.0;
+    let px = |v: &Value| {
+        let r = match v.as_str().and_then(|v| v.trim().strip_suffix('%')) {
+            // ponytail: CSS makes an ellipse of a percentage; this is a circle's corner, the same on a square.
+            Some(p) => p.parse::<f32>().ok()? / 100.0 * most * 2.0,
+            None => num(v)? * zoom,
+        };
+        Some(r.min(most).max(0.0))
+    };
+    let all = s.get("borderRadius").and_then(four).unwrap_or_default();
+    let corner = |k: &str, i: usize| s.get(k).and_then(px).or_else(|| px(&all[i])).unwrap_or(0.0);
+    CornerRadius {
+        nw: corner("borderTopLeftRadius", 0),
+        ne: corner("borderTopRightRadius", 1),
+        se: corner("borderBottomRightRadius", 2),
+        sw: corner("borderBottomLeftRadius", 3),
+    }
 }
 
 /// Paint the laid-out page. `hide_text` skips one text node (it's being edited in place).
@@ -1921,6 +2087,11 @@ fn paint_item(
                     p.rect_filled(l.translate(at.to_vec2()), 0.0, c);
                 }
                 p.galley(at, g);
+            }
+        }
+        for (line, c) in side_borders(s, rect, cam.zoom) {
+            if let Some(c) = color(&c, tokens) {
+                p.rect_filled(line, 0.0, c.gamma_multiply(it.opacity));
             }
         }
         for (key, kind) in [

@@ -292,6 +292,13 @@ pub fn face(list: Option<&str>, weight: u32, italic: bool) -> Face {
     }
 }
 
+/// The fonts that couldn't be fetched, so something else shows for now.
+pub fn failed() -> Vec<Face> {
+    let all = states();
+    let failed = all.iter().filter(|(_, s)| matches!(s, State::Failed(_)));
+    failed.map(|(f, _)| *f).collect()
+}
+
 /// Whether `face` can be drawn now; if not, it's being fetched.
 fn ready(face: Face, installed_here: bool) -> bool {
     if face.ours() {
@@ -390,17 +397,21 @@ pub fn google_css(faces: &[Face]) -> Option<String> {
     })
 }
 
-fn curl(url: &str) -> Result<Vec<u8>, String> {
+pub fn curl(url: &str) -> Result<Vec<u8>, String> {
     // Without a browser's name Google answers with plain TrueType files, one per style.
     let out = std::process::Command::new("curl")
         .args([
-            "-sSfL",
+            "-sSfgL",
             "--proto",
             "=https",
             "--connect-timeout",
             "8",
             "--max-time",
             "60",
+            "--retry",
+            "2",
+            "--max-filesize",
+            "50M",
             url,
         ])
         .output()
