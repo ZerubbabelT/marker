@@ -1,4 +1,4 @@
-//! Lays out a page's CSS-styled nodes with flexbox (taffy) and paints them as `draw` shapes.
+//! Lays out a page's CSS-styled nodes with flexbox and grid (taffy) and paints them as `draw` shapes.
 //! Nodes are CSS boxes; this renders them natively for the subset of CSS the editor writes.
 use crate::doc;
 use crate::draw::{CornerRadius, Painter, Shape, Stroke, StrokeKind};
@@ -594,6 +594,7 @@ pub fn layer_icon(doc: &Value, id: &str) -> &'static str {
     match (s["display"].as_str(), s["flexDirection"].as_str()) {
         (Some("flex"), Some("column" | "column-reverse")) => "icons/mk-layer-column.svg",
         (Some("flex"), _) => "icons/mk-layer-row.svg",
+        (Some("grid"), _) => "icons/mk-layer-grid.svg",
         _ if has_kids() => "icons/mk-layer-artboard.svg",
         _ if picture() => "icons/mk-layer-image.svg",
         _ if parent_of(doc, id).is_some_and(|p| is_page(&p)) => "icons/mk-layer-artboard.svg",
@@ -626,6 +627,9 @@ fn dim(v: Option<&Value>) -> Dimension {
             .parse::<f32>()
             .map(|p| Dimension::percent(p / 100.0))
             .unwrap_or(Dimension::auto()),
+        Some(Value::String(s)) if s.trim() == "fit-content" => Dimension::fit_content(),
+        Some(Value::String(s)) if s.trim() == "max-content" => Dimension::max_content(),
+        Some(Value::String(s)) if s.trim() == "min-content" => Dimension::min_content(),
         Some(v) => num(v).map(Dimension::length).unwrap_or(Dimension::auto()),
         None => Dimension::auto(),
     }
@@ -638,7 +642,7 @@ pub fn content_box(s: &Map<String, Value>, r: Rect) -> Rect {
 }
 
 /// The parts of a shorthand like `padding: 8px 16px` (one to four of them), as top, right, bottom, left.
-fn four(v: &Value) -> Option<[Value; 4]> {
+pub fn four(v: &Value) -> Option<[Value; 4]> {
     let parts: Vec<Value> = match v {
         Value::String(t) => t.split_whitespace().map(|x| x.into()).collect(),
         v => vec![v.clone()],
@@ -671,6 +675,13 @@ fn side(v: Option<&Value>) -> LengthPercentageAuto {
         Some(p) => LengthPercentageAuto::percent(p / 100.0),
         None => num(v).map_or(LengthPercentageAuto::auto(), LengthPercentageAuto::length),
     }
+}
+
+/// The space between rows and between columns: CSS `gap` is "row column", or one for both.
+pub fn gaps(s: &Map<String, Value>) -> [f32; 2] {
+    let both = s.get("gap").and_then(four).unwrap_or_default();
+    let gap = |k: &str, i: usize| s.get(k).and_then(num).or_else(|| num(&both[i]));
+    [("rowGap", 0), ("columnGap", 1)].map(|(k, i)| gap(k, i).unwrap_or(0.0))
 }
 
 /// CSS `margin`, like `padding`; `auto` takes the space that's left.
@@ -725,7 +736,7 @@ fn flex_parts(v: &Value) -> Option<(f32, f32, Dimension)> {
     Some((grow, shrink, basis.unwrap_or(Dimension::percent(0.0))))
 }
 
-fn align(v: Option<&Value>) -> Option<AlignItems> {
+pub fn align(v: Option<&Value>) -> Option<AlignItems> {
     Some(match v?.as_str()? {
         "flex-start" | "start" => AlignItems::FLEX_START,
         "flex-end" | "end" => AlignItems::FLEX_END,
@@ -736,7 +747,7 @@ fn align(v: Option<&Value>) -> Option<AlignItems> {
     })
 }
 
-fn justify(v: Option<&Value>) -> Option<JustifyContent> {
+pub fn justify(v: Option<&Value>) -> Option<JustifyContent> {
     Some(match v?.as_str()? {
         "flex-start" | "start" => JustifyContent::FLEX_START,
         "flex-end" | "end" => JustifyContent::FLEX_END,
@@ -908,7 +919,7 @@ pub fn split_args(s: &str) -> Vec<&str> {
 }
 
 /// The words of a CSS shorthand: split on spaces.
-fn words(s: &str) -> impl Iterator<Item = &str> {
+pub fn words(s: &str) -> impl Iterator<Item = &str> {
     split_top(s, char::is_whitespace)
         .into_iter()
         .filter(|w| !w.is_empty())
@@ -1475,13 +1486,10 @@ fn is_text(doc: &Value, id: &str) -> bool {
 
 fn taffy_style(s: &Map<String, Value>, root: bool, text: bool) -> Style {
     let mut st = Style::default();
-    let flex = s.get("display").and_then(|v| v.as_str()) == Some("flex");
-    st.display = if text {
-        Display::Block
-    } else if flex {
-        Display::Flex
-    } else {
-        Display::Block
+    st.display = match s.get("display").and_then(|v| v.as_str()) {
+        Some("flex") if !text => Display::Flex,
+        Some("grid") if !text => Display::Grid,
+        _ => Display::Block,
     };
     st.flex_direction = match s.get("flexDirection").and_then(|v| v.as_str()) {
         Some("column") => FlexDirection::Column,
@@ -1494,15 +1502,10 @@ fn taffy_style(s: &Map<String, Value>, root: bool, text: bool) -> Style {
     } else {
         FlexWrap::NoWrap
     };
-    // "row column", or one for both.
-    let [row, column, ..] = s.get("gap").and_then(four).unwrap_or_default();
-    let gap = |k: &str, both: Value| {
-        let own = s.get(k).and_then(num);
-        LengthPercentage::length(own.or_else(|| num(&both)).unwrap_or(0.0))
-    };
+    let [row, column] = gaps(s);
     st.gap = Size {
-        width: gap("columnGap", column),
-        height: gap("rowGap", row),
+        width: LengthPercentage::length(column),
+        height: LengthPercentage::length(row),
     };
     if !root {
         st.margin = margin(s);
@@ -1514,21 +1517,9 @@ fn taffy_style(s: &Map<String, Value>, root: bool, text: bool) -> Style {
         bottom: LengthPercentage::length(b),
         left: LengthPercentage::length(l),
     };
-    let fit = |v: Option<&Value>| {
-        v.and_then(|v| v.as_str())
-            .is_some_and(|v| v == "fit-content" || v == "auto")
-    };
     st.size = Size {
-        width: if fit(s.get("width")) {
-            Dimension::auto()
-        } else {
-            dim(s.get("width"))
-        },
-        height: if fit(s.get("height")) {
-            Dimension::auto()
-        } else {
-            dim(s.get("height"))
-        },
+        width: dim(s.get("width")),
+        height: dim(s.get("height")),
     };
     st.min_size = Size {
         width: side(s.get("minWidth")),
@@ -1546,9 +1537,7 @@ fn taffy_style(s: &Map<String, Value>, root: bool, text: bool) -> Style {
     st.flex_grow = s.get("flexGrow").and_then(num).unwrap_or(grow);
     st.flex_shrink = s.get("flexShrink").and_then(num).unwrap_or(shrink);
     st.flex_basis = s.get("flexBasis").map_or(basis, |v| dim(Some(v)));
-    st.align_items = align(s.get("alignItems")).unwrap_or(AlignItems::NORMAL);
-    st.align_self = align(s.get("alignSelf"));
-    st.justify_content = justify(s.get("justifyContent")).unwrap_or(JustifyContent::NORMAL);
+    crate::grid::style(&mut st, s);
     if !root && s.get("position").and_then(|v| v.as_str()) == Some("absolute") {
         st.position = Position::Absolute;
         let inset = |k: &str| side(s.get(k));
@@ -1614,19 +1603,15 @@ fn layout_root(doc: &Value, kids: &HashMap<String, Vec<String>>, root: &str, out
                     |_, _| 0.0,
                     |known, avail| {
                         // The room inside the padding; `known` includes it.
-                        let wrap = match avail.width {
-                            AvailableSpace::Definite(w) => w,
-                            AvailableSpace::MinContent => 0.0,
-                            AvailableSpace::MaxContent => f32::INFINITY,
+                        let node = &doc["nodes"][id.as_str()];
+                        let at = |wrap: f32| galley(&s, node, wrap.max(1.0), 1.0, &tokens, 1.0);
+                        let g = match avail.width {
+                            AvailableSpace::Definite(w) => at(w),
+                            AvailableSpace::MinContent => {
+                                at(at(f32::INFINITY).widest_word().ceil())
+                            }
+                            AvailableSpace::MaxContent => at(f32::INFINITY),
                         };
-                        let g = galley(
-                            &s,
-                            &doc["nodes"][id.as_str()],
-                            wrap.max(1.0),
-                            1.0,
-                            &tokens,
-                            1.0,
-                        );
                         baseline.set(g.rows.first().map_or(0.0, |r| r.baseline));
                         // Text that wraps takes all the width it may, not just its longest line's.
                         let lines = doc["nodes"][id.as_str()]["textValue"].as_str();

@@ -1548,6 +1548,10 @@ pub(crate) const ICONS: &[(&str, &[u8])] = &[
         include_bytes!("../../assets/icons/mk-layer-image.svg"),
     ),
     (
+        "icons/mk-layer-grid.svg",
+        include_bytes!("../../assets/icons/mk-layer-grid.svg"),
+    ),
+    (
         "icons/mk-layer-row.svg",
         include_bytes!("../../assets/icons/mk-layer-row.svg"),
     ),

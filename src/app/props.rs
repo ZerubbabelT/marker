@@ -866,6 +866,10 @@ fn properties(
     let text = tab.is_text(id);
     let absolute = s.get("position").and_then(|v| v.as_str()) == Some("absolute");
     let parent_rect = canvas::parent_of(&tab.doc, id).and_then(|p| tab.layout.rect(&p));
+    let in_grid = !root
+        && !absolute
+        && canvas::parent_of(&tab.doc, id)
+            .is_some_and(|p| crate::grid::is_grid(&canvas::styles(&tab.doc, &p)));
     let modes = tab.modes();
     let theme_mode = tab.doc["nodes"][id]["themeMode"].as_str().map(String::from);
     let visible = tab.doc["nodes"][id]["isVisible"].as_bool() != Some(false);
@@ -1060,7 +1064,8 @@ fn properties(
     let layout = section("Layout", Some(actions), cx)
         .when(absolute && !root, |d| d.child(align_row(ws, cx)))
         .child(pos_row)
-        .child(size_row.child(turns));
+        .child(size_row.child(turns))
+        .children(in_grid.then(|| span_row(ws, id, &s, window, cx)));
 
     // Content / Position
     // Theme mode and the Absolute / Clip checkboxes sit under Layout's fields.
@@ -1127,8 +1132,8 @@ fn properties(
             )),
         );
     }
-    // End the Flex section with them on flex frames; elsewhere they close Layout.
-    if !text && s.get("display").and_then(|v| v.as_str()) == Some("flex") {
+    // End the Flex or Grid section with them on such frames; elsewhere they close Layout.
+    if !text && crate::grid::lays_out(&s) {
         col = col
             .child(layout)
             .child(flex_section(ws, id, &s, window, cx).child(content));
@@ -1392,6 +1397,57 @@ fn properties(
     col.child(export_section(ws, id, cx))
 }
 
+/// How many columns and rows of its grid a layer covers.
+fn span_row(
+    ws: &mut Workspace,
+    id: &str,
+    s: &Map<String, Value>,
+    window: &mut Window,
+    cx: &mut Cx,
+) -> Div {
+    let mut row = h_flex().gap_2();
+    for (k, label) in [("gridColumn", "Col span"), ("gridRow", "Row span")] {
+        let cur = match s.get(k) {
+            None => "1".into(),
+            Some(Value::String(v)) => v.trim_start_matches("span ").to_string(),
+            Some(v) => fmt_num(canvas::num(v).unwrap_or(1.0)),
+        };
+        let (el, typed) = ws.input(&format!("{id}:{k}"), label, &cur, window, cx);
+        if let Some(t) = typed {
+            let value = match t.trim() {
+                "" | "0" | "1" | "auto" => None,
+                "full" => Some("1 / -1".into()),
+                n if n.parse::<u16>().is_ok() => Some(format!("span {n}")),
+                lines => Some(lines.to_string()),
+            };
+            ws.set(id, k, value.map(|v| json!(v)), cx);
+        }
+        row = row.child(div().flex_1().child(el));
+    }
+    row
+}
+
+/// Edits that make a frame lay out in a `column`, a `row` or a `grid`, without what only the others use.
+fn layout_edits(id: &str, s: &Map<String, Value>, to: &str) -> Vec<Value> {
+    let path = |k: &str| format!("/nodes/{id}/styles/{k}");
+    let add = |k: &str, v: &str| json!({ "type": "add", "path": path(k), "value": v });
+    let grid = to == "grid";
+    let mut edits = vec![add("display", if grid { "grid" } else { "flex" })];
+    if !grid {
+        edits.push(add("flexDirection", to));
+    } else if !s.keys().any(|k| k.starts_with("gridTemplate")) {
+        edits.push(add("gridTemplateColumns", "repeat(2, minmax(0, 1fr))"));
+    }
+    let only = |k: &str| match grid {
+        true => matches!(k, "flexDirection" | "flexWrap"),
+        false => k.starts_with("gridTemplate") || k.starts_with("gridAuto") || k == "justifyItems",
+    };
+    let old = s.keys().filter(|k| only(k));
+    edits.extend(old.map(|k| json!({ "type": "remove", "path": path(k) })));
+    edits
+}
+
+/// A frame's own layout: a flex row or column, or a grid.
 fn flex_section(
     ws: &mut Workspace,
     id: &str,
@@ -1399,25 +1455,31 @@ fn flex_section(
     window: &mut Window,
     cx: &mut Cx,
 ) -> Div {
-    let flex = s.get("display").and_then(|v| v.as_str()) == Some("flex");
-    let i = id.to_string();
-    let toggle = small_icon_button(format!("{id}-flex"), if flex { Lucide::Minus } else { Lucide::Plus }).on_click(cx.listener(move |ws, _, _, cx| {
-        if flex {
-            ws.set(&i, "display", None, cx);
-        } else {
-            ws.commit(vec![
-                json!({ "type": "add", "path": format!("/nodes/{i}/styles/display"), "value": "flex" }),
-                json!({ "type": "add", "path": format!("/nodes/{i}/styles/flexDirection"), "value": "column" }),
-            ], cx);
-        }
-    }));
-    let mut sec = section("Flex", Some(toggle.into_any_element()), cx);
-    if !flex {
+    let grid = crate::grid::is_grid(s);
+    let on = crate::grid::lays_out(s);
+    let (i, st) = (id.to_string(), s.clone());
+    let icon = if on { Lucide::Minus } else { Lucide::Plus };
+    let toggle =
+        small_icon_button(format!("{id}-flex"), icon).on_click(cx.listener(move |ws, _, _, cx| {
+            if on {
+                ws.set(&i, "display", None, cx);
+            } else {
+                ws.commit(layout_edits(&i, &st, "column"), cx);
+            }
+        }));
+    let title = if grid { "Grid" } else { "Flex" };
+    let mut sec = section(title, Some(toggle.into_any_element()), cx);
+    if !on {
         return sec;
     }
-    let column = s.get("flexDirection").and_then(|v| v.as_str()) == Some("column");
+    let column = !grid && s.get("flexDirection").and_then(|v| v.as_str()) == Some("column");
     let wrap = s.get("flexWrap").and_then(|v| v.as_str()) == Some("wrap");
-    let gap = fmt_num(s.get("gap").and_then(canvas::num).unwrap_or(0.0));
+    let [between_rows, between_columns] = canvas::gaps(s).map(fmt_num);
+    let gap = if between_rows == between_columns {
+        between_rows
+    } else {
+        format!("{between_rows} {between_columns}")
+    };
     let (gap_el, typed) = ws.input(
         &format!("{id}:gap"),
         "icons/columns-3.svg",
@@ -1426,10 +1488,28 @@ fn flex_section(
         cx,
     );
     if let Some(n) = typed {
-        ws.set(id, "gap", Some(parse_value(&n)), cx);
+        // One for both, or "rows columns".
+        let two: Vec<f32> = n
+            .split([' ', ','])
+            .filter_map(|p| canvas::num(&p.into()))
+            .collect();
+        let value = match two[..] {
+            [rows, columns] => json!(format!("{}px {}px", fmt_num(rows), fmt_num(columns))),
+            _ => parse_value(&n),
+        };
+        let own = ["rowGap", "columnGap"].map(|k| (k, s.contains_key(k)));
+        let mut edits = vec![
+            json!({ "type": "add", "path": format!("/nodes/{id}/styles/gap"), "value": value }),
+        ];
+        edits.extend(
+            own.iter().filter(|(_, has)| *has).map(
+                |(k, _)| json!({ "type": "remove", "path": format!("/nodes/{id}/styles/{k}") }),
+            ),
+        );
+        ws.commit(edits, cx);
     }
     let theme = cx.theme().clone();
-    // The direction control: a segmented ↓ / → with the chosen one lifted.
+    // The direction control: a segmented ↓ / → / grid with the chosen one lifted.
     let mut dirs = h_flex()
         .h(px(24.))
         .p_px()
@@ -1437,9 +1517,16 @@ fn flex_section(
         .bg(gpui_kit::white().opacity(0.05));
     for (n, path, tip, on, val) in [
         ("col", "icons/arrow-down.svg", "Vertical", column, "column"),
-        ("row", "icons/arrow-right.svg", "Horizontal", !column, "row"),
+        (
+            "row",
+            "icons/arrow-right.svg",
+            "Horizontal",
+            !column && !grid,
+            "row",
+        ),
+        ("grid", "icons/mk-layer-grid.svg", "Grid", grid, "grid"),
     ] {
-        let i = id.to_string();
+        let (i, st) = (id.to_string(), s.clone());
         dirs = dirs.child(
             div()
                 .id(SharedString::from(format!("{id}-{n}")))
@@ -1456,13 +1543,17 @@ fn flex_section(
                     theme.muted_foreground
                 })
                 .when(on, |d| d.bg(gpui_kit::white().opacity(0.05)))
-                .child(gpui_kit::component::Icon::empty().path(path).size(px(9.)))
+                .child(
+                    gpui_kit::component::Icon::empty()
+                        .path(path)
+                        .size(px(if val == "grid" { 12. } else { 9. })),
+                )
                 .tooltip(move |window, cx| {
                     gpui_kit::component::tooltip::Tooltip::new(tip).build(window, cx)
                 })
-                .on_click(cx.listener(move |ws, _, _, cx| {
-                    ws.set(&i, "flexDirection", Some(json!(val)), cx)
-                })),
+                .on_click(
+                    cx.listener(move |ws, _, _, cx| ws.commit(layout_edits(&i, &st, val), cx)),
+                ),
         );
     }
     let i = id.to_string();
@@ -1478,8 +1569,37 @@ fn flex_section(
             .items_start()
             .child(alignment_grid(id, s, column, cx))
             .child(v_flex().flex_1().gap_2().child(dirs).child(gap_el))
-            .child(v_flex().w(px(24.)).child(wrap_button)),
+            .child(v_flex().w(px(24.)).children((!grid).then_some(wrap_button))),
     );
+    if grid {
+        let mut row = h_flex().gap_2();
+        for (k, label) in [
+            ("gridTemplateColumns", "Columns"),
+            ("gridTemplateRows", "Rows"),
+        ] {
+            // Equal ones are shown and typed as their number, others as their CSS.
+            let cur = s.get(k).map(|v| match (crate::grid::equal(v), v) {
+                (Some(n), _) => n.to_string(),
+                (None, Value::String(t)) => t.clone(),
+                (None, v) => fmt_num(canvas::num(v).unwrap_or(0.0)),
+            });
+            let cur = cur.unwrap_or_else(|| "Auto".into());
+            let (el, typed) = ws.input(&format!("{id}:{k}"), label, &cur, window, cx);
+            if let Some(t) = typed {
+                let css = match t.trim() {
+                    "" | "0" => "none".into(),
+                    t if t.eq_ignore_ascii_case("auto") => "none".into(),
+                    t if t.parse::<u16>().is_ok() => format!("repeat({t}, minmax(0, 1fr))"),
+                    t => t.to_string(),
+                };
+                if crate::grid::template(&json!(css)).is_some() {
+                    ws.set(id, k, (css != "none").then(|| json!(css)), cx);
+                }
+            }
+            row = row.child(div().flex_1().child(el));
+        }
+        sec = sec.child(row.child(div().w(px(24.))));
+    }
     let [t, r, b, l] = canvas::padding(s);
     let h = fmt_num(if l == r { l } else { (l + r) / 2.0 });
     let v = fmt_num(if t == b { t } else { (t + b) / 2.0 });
@@ -1530,7 +1650,8 @@ fn flex_section(
     )
 }
 
-/// 3×3 picker that sets justifyContent / alignItems.
+/// 3×3 picker that sets justifyContent / alignItems, or in a grid where its items sit in their cells: none until
+/// picked, as they fill them, and again when the picked one is clicked.
 fn alignment_grid(
     id: &str,
     s: &Map<String, Value>,
@@ -1542,7 +1663,14 @@ fn alignment_grid(
         Some("flex-end" | "end") => 2,
         _ => 0,
     };
-    let (main, cross) = (idx(s.get("justifyContent")), idx(s.get("alignItems")));
+    let cells = crate::grid::is_grid(s);
+    let along = if cells {
+        "justifyItems"
+    } else {
+        "justifyContent"
+    };
+    let filled = cells && !s.contains_key("justifyItems") && !s.contains_key("alignItems");
+    let (main, cross) = (idx(s.get(along)), idx(s.get("alignItems")));
     let (cx_, cy) = if column { (cross, main) } else { (main, cross) };
     let values = ["flex-start", "center", "flex-end"];
     let mut grid = v_flex()
@@ -1554,7 +1682,7 @@ fn alignment_grid(
     for y in 0..3 {
         let mut r = h_flex().flex_1();
         for x in 0..3 {
-            let on = (x, y) == (cx_, cy);
+            let on = !filled && (x, y) == (cx_, cy);
             let i = id.to_string();
             let muted = cx.theme().muted_foreground;
             let fg = cx.theme().foreground;
@@ -1576,10 +1704,11 @@ fn alignment_grid(
                     })
                     .on_click(cx.listener(move |ws, _, _, cx| {
                         let (j, a) = if column { (values[y], values[x]) } else { (values[x], values[y]) };
-                        ws.commit(vec![
-                            json!({ "type": "add", "path": format!("/nodes/{i}/styles/justifyContent"), "value": j }),
-                            json!({ "type": "add", "path": format!("/nodes/{i}/styles/alignItems"), "value": a }),
-                        ], cx);
+                        let edit = |k: &str, v: &str| match cells && on {
+                            true => json!({ "type": "remove", "path": format!("/nodes/{i}/styles/{k}") }),
+                            false => json!({ "type": "add", "path": format!("/nodes/{i}/styles/{k}"), "value": v }),
+                        };
+                        ws.commit(vec![edit(along, j), edit("alignItems", a)], cx);
                     })),
             );
         }

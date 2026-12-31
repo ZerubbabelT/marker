@@ -1,11 +1,12 @@
 # Properties panel
 
-With a layer selected, the right panel shows and edits its position, size, flex layout, fill, border, shadow, text and export settings.
+With a layer selected, the right panel shows and edits its position, size, flex or grid layout, fill, border, shadow, text and export settings.
 
 ## Sub-features
 
 - `prop-size` changes position and size.
 - `prop-padding` changes one axis of padding and leaves the other sides alone.
+- `prop-grid` turns a frame into a grid (third button of the ↓ → control), sets its columns, rows and gap (`8 24` is rows, then columns), and how many columns and rows a layer in it covers.
 - `prop-fill` edits a colour, gradient or image, and keeps the layers under it.
 - `prop-border` and `prop-shadow` keep dashed lines, inner shadows and second shadows when one value changes.
 - `prop-text` sets size, weight, line height (`1.5`, or `24px`) and spacing.

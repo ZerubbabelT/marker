@@ -146,7 +146,8 @@ fn respond(
                 A file has pages; artboards are Frames whose parent is a page. \
                 Nodes are CSS boxes: styles are camelCase CSS properties (numbers become px). \
                 Build layouts with flexbox (display:flex, flexDirection, gap, padding, flexWrap, flexGrow, width:'100%') \
-                so frames reflow when resized; use position:absolute only for overlapping decoration. \
+                and, where things line up in rows and columns, grid (display:grid, gridTemplateColumns:'repeat(3, 1fr)', \
+                gridColumn:'span 2') so frames reflow when resized; use position:absolute only for overlapping decoration. \
                 New artboards get a free place in rows of about four, so don't set their left or top. If you do arrange \
                 them, use rows instead of one long line, and check get_basic_info so none overlap. \
                 Omit fileId to use the file open in the app when you start; you stay on it if the user opens another. \
@@ -307,8 +308,9 @@ pub fn tools() -> Value {
         tool(
             "write_html",
             "Create nodes from HTML with inline styles (one artboard per top-level element when there is no parentId). \
-             Lay out with flexbox (display:flex, gap, padding, margin, flexWrap, flex:1, width:'100%', maxWidth), not \
-             grid or absolute positions, so the design reflows when its frame is resized. Icons and drawings are \
+             Lay out with flexbox (display:flex, gap, padding, margin, flexWrap, flex:1, width:'100%', maxWidth), and \
+             with grid (grid-template-columns, grid-column:span 2, grid-template-areas…) where things line up in rows \
+             and columns, not with absolute positions, so the design reflows when its frame is resized. Icons and drawings are \
              inline <svg> (currentColor works), photos are <img src='https://…'> (PNG or JPG). Words in a \
              sentence can have their own text styles with <span style>, <b>, <i>, <u> or <s>: that stays one text \
              layer. fontFamily can be any Google font \

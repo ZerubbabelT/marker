@@ -270,6 +270,24 @@ impl Galley {
         })
     }
 
+    /// The width of the longest word, the least that text can be wrapped to without cutting one.
+    pub fn widest_word(&self) -> f32 {
+        let mut widest: f32 = 0.0;
+        for row in &self.rows {
+            let mut from = 0.0;
+            let ends = row.glyphs.iter().skip(1).map(|g| g.x).chain([row.width]);
+            for (g, end) in row.glyphs.iter().zip(ends) {
+                let space = g.chr.is_whitespace();
+                widest = widest.max(if space { g.x } else { end } - from);
+                // Chinese and Japanese wrap between any two characters.
+                if space || g.chr == '-' || g.chr >= '\u{2E80}' {
+                    from = end;
+                }
+            }
+        }
+        widest
+    }
+
     /// The caret position (in characters) closest to `p`, from the anchor.
     pub fn index_at(&self, p: Pos2) -> usize {
         let below = |r: &&Row| p.y < r.top + r.height;
