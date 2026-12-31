@@ -11,6 +11,7 @@ pub type Problems = BTreeMap<(String, &'static str), String>;
 
 /// Styles that are drawn or laid out.
 const DRAWN: &[&str] = &[
+    "alignContent",
     "alignItems",
     "alignSelf",
     "aspectRatio",
@@ -46,8 +47,23 @@ const DRAWN: &[&str] = &[
     "fontStyle",
     "fontWeight",
     "gap",
+    "gridArea",
+    "gridAutoColumns",
+    "gridAutoFlow",
+    "gridAutoRows",
+    "gridColumn",
+    "gridColumnEnd",
+    "gridColumnStart",
+    "gridRow",
+    "gridRowEnd",
+    "gridRowStart",
+    "gridTemplateAreas",
+    "gridTemplateColumns",
+    "gridTemplateRows",
     "height",
     "justifyContent",
+    "justifyItems",
+    "justifySelf",
     "left",
     "letterSpacing",
     "lineHeight",
@@ -68,6 +84,9 @@ const DRAWN: &[&str] = &[
     "paddingLeft",
     "paddingRight",
     "paddingTop",
+    "placeContent",
+    "placeItems",
+    "placeSelf",
     "position",
     "right",
     "rotate",
@@ -345,9 +364,6 @@ fn ignored(s: &Map<String, Value>, tokens: &Map<String, Value>) -> BTreeSet<Stri
     for (k, v) in s.iter().filter(|(_, v)| !v.is_null()) {
         let text = v.as_str().unwrap_or("").trim();
         let instead = match (k.as_str(), text) {
-            ("display", "grid" | "inline-grid") => {
-                " Use display:flex with flexWrap, or rows in a column."
-            }
             ("display", "none") => " Leave the layer out.",
             ("transform", _) => " Use rotate or scale, and left and top to move it.",
             ("filter" | "backdropFilter", _) => " Use a gradient, or a semi-transparent fill.",
@@ -357,6 +373,14 @@ fn ignored(s: &Map<String, Value>, tokens: &Map<String, Value>) -> BTreeSet<Stri
                 continue;
             }
             (k, _) if !DRAWN.contains(&k) => "",
+            ("gridTemplateColumns" | "gridTemplateRows", _)
+                if crate::grid::template(v).is_none() =>
+            {
+                " Use px, %, fr, auto, minmax() and repeat() in a list."
+            }
+            ("gridTemplateAreas", _) if crate::grid::areas(v).is_none() => {
+                " Quote each row, all as long, each area a rectangle."
+            }
             (k, _) if LENGTHS.contains(&k) && !text.split_whitespace().all(length) => {
                 " Use px, or % for a width or height."
             }
@@ -384,7 +408,7 @@ fn length(v: &str) -> bool {
         .is_some_and(|n| n.parse::<f32>().is_ok());
     percent
         || canvas::num(&v.into()).is_some()
-        || matches!(v, "auto" | "fit-content" | "max-content")
+        || matches!(v, "auto" | "fit-content" | "max-content" | "min-content")
 }
 
 /// The look a file already has, most used first: fonts, sizes, colors, corner radii and tokens. None if it's empty.

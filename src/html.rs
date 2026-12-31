@@ -272,7 +272,7 @@ fn is_flex(s: &Map<String, Value>) -> bool {
     )
 }
 
-/// How a browser lays out what our boxes have no word for: `inline-flex`, a button's centred label, and
+/// How a browser lays out what our boxes have no word for: `inline-flex` and `inline-grid`, a button's centred label, and
 /// inline boxes side by side (a badge, then a name), which become a row.
 fn flex_like_a_browser(
     tag: &str,
@@ -281,8 +281,10 @@ fn flex_like_a_browser(
     align: Option<&Value>,
     styles_of: StylesOf,
 ) {
-    if s.get("display") == Some(&json!("inline-flex")) {
-        s.insert("display".into(), json!("flex"));
+    for kind in ["flex", "grid"] {
+        if s.get("display") == Some(&json!(format!("inline-{kind}"))) {
+            s.insert("display".into(), json!(kind));
+        }
     }
     if tag == "button" && !is_flex(s) && s.get("display") != Some(&json!("none")) {
         for (k, v) in [
@@ -306,7 +308,7 @@ fn flex_like_a_browser(
         return;
     }
     let blocks = kids.iter().any(|k| {
-        matches!(k, Html::El { attrs, .. } if styles_of(attrs).get("display").is_some_and(|d| d == "block" || d == "flex"))
+        matches!(k, Html::El { attrs, .. } if styles_of(attrs).get("display").is_some_and(|d| d == "block" || d == "flex" || d == "grid"))
     });
     s.insert("display".into(), json!("flex"));
     let align = s.get("textAlign").or(align).and_then(|v| v.as_str());

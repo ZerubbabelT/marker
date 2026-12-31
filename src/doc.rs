@@ -628,6 +628,13 @@ pub const UNITLESS: &[&str] = &[
     "fontWeight",
     "lineHeight",
     "order",
+    "gridArea",
+    "gridColumn",
+    "gridColumnEnd",
+    "gridColumnStart",
+    "gridRow",
+    "gridRowEnd",
+    "gridRowStart",
 ];
 
 /// A style map in key order. serde_json keeps insertion order when any dependency enables `preserve_order`,

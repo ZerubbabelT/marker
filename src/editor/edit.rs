@@ -169,11 +169,7 @@ pub fn create_at(tab: &mut Tab, srv: &server::App, parent: &str, tool: Tool, r: 
     if root {
         styles["left"] = json!(r.min.x.round());
         styles["top"] = json!(r.min.y.round());
-    } else if canvas::styles(&tab.doc, parent)
-        .get("display")
-        .and_then(|v| v.as_str())
-        != Some("flex")
-    {
+    } else if !tab.lays_out(parent) {
         let base = tab.layout.rect(parent).map_or(Pos2::ZERO, |p| p.min);
         styles["position"] = json!("absolute");
         styles["left"] = json!((r.min.x - base.x).round());
@@ -204,19 +200,16 @@ pub struct DropTarget {
     pub line: (Pos2, Pos2),
 }
 
-/// Where dropping `id` at world point `w` would put it: the deepest flex frame under the pointer
-/// (never `id` itself or its descendants) and the sibling index along that frame's main axis.
+/// Where dropping `id` at world point `w` would put it: the deepest flex or grid frame under the
+/// pointer (never `id` itself or its descendants) and the sibling index along that frame's main axis.
 /// None means "on the canvas": the element becomes a new artboard.
 pub fn drop_target(tab: &Tab, id: &str, w: Pos2) -> Option<DropTarget> {
     let path = tab.layout.hit_path(&tab.doc, w);
     let candidates = &path[..path.iter().position(|p| p == id).unwrap_or(path.len())];
-    let parent = candidates.iter().rev().find(|p| {
-        !tab.is_text(p)
-            && canvas::styles(&tab.doc, p)
-                .get("display")
-                .and_then(|v| v.as_str())
-                == Some("flex")
-    })?;
+    let parent = candidates
+        .iter()
+        .rev()
+        .find(|p| !tab.is_text(p) && tab.lays_out(p))?;
     let s = canvas::styles(&tab.doc, parent);
     let row = !matches!(
         s.get("flexDirection").and_then(|v| v.as_str()),
@@ -230,6 +223,23 @@ pub fn drop_target(tab: &Tab, id: &str, w: Pos2) -> Option<DropTarget> {
         .filter(|k| *k != id)
         .filter_map(|k| tab.layout.rect(k))
         .collect();
+    // Several rows: everything in a row above comes first, then what's to the left in this one.
+    if crate::grid::is_grid(&s) || row && s.get("flexWrap").is_some_and(|v| v == "wrap") {
+        let before = |r: &&Rect| r.max.y < w.y || r.min.y <= w.y && r.center().x < w.x;
+        let index = kids.iter().filter(before).count();
+        let beside = |r: &Rect, x: f32| (Pos2::new(x, r.min.y), Pos2::new(x, r.max.y));
+        let last = index.checked_sub(1).and_then(|i| kids.get(i));
+        return Some(DropTarget {
+            parent: parent.clone(),
+            index,
+            line: match (last, kids.get(index)) {
+                (Some(a), _) if a.min.y <= w.y && w.y <= a.max.y => beside(a, a.max.x + 2.0),
+                (_, Some(b)) => beside(b, b.min.x - 2.0),
+                (Some(a), None) => beside(a, a.max.x + 2.0),
+                (None, None) => beside(&content, content.min.x),
+            },
+        });
+    }
     let axis = |p: Pos2| if row { p.x } else { p.y };
     let index = kids.iter().filter(|r| axis(r.center()) < axis(w)).count();
     // Marker halfway between neighbours (or at the content edge).

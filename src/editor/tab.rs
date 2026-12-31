@@ -1031,11 +1031,8 @@ impl Tab {
             .map(|r| r.1.to_string())
     }
 
-    pub fn is_flex(&self, id: &str) -> bool {
-        canvas::styles(&self.doc, id)
-            .get("display")
-            .and_then(|v| v.as_str())
-            == Some("flex")
+    pub fn lays_out(&self, id: &str) -> bool {
+        crate::grid::lays_out(&canvas::styles(&self.doc, id))
     }
 
     /// What `ids` snap to while moving or resizing: their siblings, and their parent unless it's the page.
@@ -1299,7 +1296,7 @@ impl Tab {
         };
         let origin = roots.first().map(|r| rect_of(r).min).unwrap_or(Pos2::ZERO);
         let on_page = parent == self.page;
-        let free = on_page || !self.is_flex(parent);
+        let free = on_page || !self.lays_out(parent);
         let parent_min = if on_page {
             Pos2::ZERO
         } else {
@@ -1575,7 +1572,7 @@ impl Tab {
             .and_then(|k| self.sort_key(k));
         let wkey = doc::key_between(prev.as_deref(), self.sort_key(first).as_deref());
         let on_page = parent == self.page;
-        let free = on_page || !self.is_flex(&parent);
+        let free = on_page || !self.lays_out(&parent);
         let bounds = ids
             .iter()
             .filter_map(|id| self.layout.rect(id))
@@ -1658,7 +1655,7 @@ impl Tab {
             .and_then(|i| sibs.get(i + 1))
             .and_then(|k| self.sort_key(k));
         let on_page = parent == self.page;
-        let parent_flex = !on_page && self.is_flex(&parent);
+        let placed = !on_page && self.lays_out(&parent);
         let base = if on_page {
             Pos2::ZERO
         } else {
@@ -1672,7 +1669,7 @@ impl Tab {
             last = Some(key);
             let path = |p: &str| format!("/nodes/{k}/styles/{p}");
             let st = canvas::styles(&self.doc, k);
-            if parent_flex {
+            if placed {
                 for p in ["position", "left", "top"]
                     .iter()
                     .filter(|p| st.contains_key(**p))
@@ -1704,14 +1701,14 @@ impl Tab {
         let mut edits = vec![];
         for id in self.selected().into_iter().filter(|s| !self.is_text(s)) {
             let path = |k: &str| format!("/nodes/{id}/styles/{k}");
-            if on && !self.is_flex(&id) {
+            if on && !self.lays_out(&id) {
                 edits.push(json!({ "type": "add", "path": path("display"), "value": "flex" }));
                 if !canvas::styles(&self.doc, &id).contains_key("flexDirection") {
                     edits.push(
                         json!({ "type": "add", "path": path("flexDirection"), "value": "column" }),
                     );
                 }
-            } else if !on && self.is_flex(&id) {
+            } else if !on && self.lays_out(&id) {
                 edits.push(json!({ "type": "remove", "path": path("display") }));
             }
         }

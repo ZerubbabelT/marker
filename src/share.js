@@ -63,21 +63,27 @@ function props() {
   if (tool === 'comment') return commentList();
   const n = byId[sel], el = $('#props');
   if (!n) { const bg = PAGES[pi]?.bg || '#282828'; el.innerHTML = sec('Page', field('', color(bg), '100%', bg)); return; }
-  const st = n.styles || {}, rs = n.resolved || {}, text = n.kind === 'mk-layer-text', flex = st.display === 'flex', root = !n.parent;
+  const st = n.styles || {}, rs = n.resolved || {}, text = n.kind === 'mk-layer-text', flex = st.display === 'flex', grid = st.display === 'grid', root = !n.parent;
   const size = k => mode(st[k]) === 'Fixed' ? num(n[k[0]]) : mode(st[k]);
   const clip = !text && (st.overflow === 'hidden' || (root && st.overflow == null));
   let h = sec('Layout', r(field('X', num(n.rx)), field('Y', num(n.ry)), field(ic('angle', 'p'), (parseFloat(st.rotate) || 0) + '°'))
     + r(field('W', size('width')), field('H', size('height')))
     + (root ? '' : check('Absolute position', st.position === 'absolute'))
-    + (!flex && !text ? check('Clip content', clip) : ''));
+    + (!flex && !grid && !text ? check('Clip content', clip) : ''));
+  const pad = String(st.padding ?? 0).trim().split(/\s+/).map(px), [pt, pr] = [pad[0], pad[1] ?? pad[0]];
+  const pads = r(field(ic('mk-pad-x', 'p'), st.paddingLeft ?? pr), field(ic('mk-pad-y', 'p'), st.paddingTop ?? pt));
+  if (grid) {
+    const tracks = v => v == null ? 'Auto' : /^repeat\((\d+), *(1fr|minmax\(0(px)?, *1fr\))\)$/.exec(v)?.[1] ?? v;
+    h += sec('Grid', r(field('Columns', tracks(st.gridTemplateColumns)), field('Rows', tracks(st.gridTemplateRows)))
+      + r(field(ic('columns-3', 'p'), px(st.gap))) + pads + check('Clip content', clip));
+  }
   if (flex) {
     const col = st.flexDirection === 'column', idx = v => v === 'center' ? 1 : v === 'flex-end' || v === 'end' ? 2 : 0;
     const [m, c] = [idx(st.justifyContent), idx(st.alignItems)], [gx, gy] = col ? [c, m] : [m, c];
-    const grid = `<div class="grid3">${[0, 1, 2].flatMap(y => [0, 1, 2].map(x => `<span>${x === gx && y === gy ? '<b>Aa</b>' : '<i></i>'}</span>`)).join('')}</div>`;
-    const pad = String(st.padding ?? 0).trim().split(/\s+/).map(px), [pt, pr] = [pad[0], pad[1] ?? pad[0]];
-    h += sec('Flex', `<div class="r">${grid}<div style="display:flex;flex-direction:column;gap:8px">`
+    const grid3 = `<div class="grid3">${[0, 1, 2].flatMap(y => [0, 1, 2].map(x => `<span>${x === gx && y === gy ? '<b>Aa</b>' : '<i></i>'}</span>`)).join('')}</div>`;
+    h += sec('Flex', `<div class="r">${grid3}<div style="display:flex;flex-direction:column;gap:8px">`
       + `<div class="seg"><span class="${col ? 'on' : ''}">${ic('arrow-down')}</span><span class="${col ? '' : 'on'}">${ic('arrow-right')}</span></div>${field(ic('columns-3', 'p'), px(st.gap))}</div></div>`
-      + r(field(ic('mk-pad-x', 'p'), st.paddingLeft ?? pr), field(ic('mk-pad-y', 'p'), st.paddingTop ?? pt)) + (text ? '' : check('Clip content', clip)));
+      + pads + (text ? '' : check('Clip content', clip)));
   }
   if (!text) { const rad = px(st.borderRadius), max = Math.min(n.w, n.h) / 2 || 1; h += sec('Radius', r(`<div class="track" style="flex:1.6;align-self:center"><i style="width:${Math.min(100, (parseFloat(rad) || 0) / max * 100)}%"></i></div>`, field('', rad))); }
   if (text) {

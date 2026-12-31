@@ -8,6 +8,7 @@ mod editor;
 mod files;
 mod fonts;
 mod geom;
+mod grid;
 mod host;
 mod html;
 mod images;

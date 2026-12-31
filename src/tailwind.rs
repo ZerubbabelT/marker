@@ -247,7 +247,50 @@ pub fn classes(s: &Map<String, Value>, root: bool) -> (Vec<String>, Map<String, 
         let n = canvas::num(v);
         let c: Option<String> = match k.as_str() {
             "display" if sv == "flex" => Some("flex".into()),
+            "display" if sv == "grid" => Some("grid".into()),
             "display" if sv == "none" => Some("hidden".into()),
+            "gridTemplateColumns" | "gridTemplateRows" => {
+                let p = if k.ends_with("Rows") { "rows" } else { "cols" };
+                let css = n.map_or(sv.to_string(), |n| format!("{}px", fmt(n)));
+                // Tailwind's own are `minmax(0, 1fr)`.
+                Some(
+                    match crate::grid::equal(v).filter(|_| sv.contains("minmax(0")) {
+                        Some(n) => format!("grid-{p}-{n}"),
+                        None => format!("grid-{p}-{}", arb(&css)),
+                    },
+                )
+            }
+            "gridColumn" | "gridRow" => {
+                let p = if k == "gridRow" { "row" } else { "col" };
+                Some(match (sv.strip_prefix("span "), sv) {
+                    (Some(n), _) if n.parse::<u16>().is_ok() => format!("{p}-span-{n}"),
+                    (_, "1 / -1") => format!("{p}-span-full"),
+                    (_, "") => format!("{p}-start-{}", fmt(n.unwrap_or(1.0))),
+                    _ => format!("{p}-{}", arb(sv)),
+                })
+            }
+            "gridAutoFlow" => Some(match sv {
+                "column" => "grid-flow-col".into(),
+                "dense" | "row dense" => "grid-flow-row-dense".into(),
+                "column dense" => "grid-flow-col-dense".into(),
+                _ => "grid-flow-row".into(),
+            }),
+            "gridAutoRows" | "gridAutoColumns" => {
+                let p = if k.ends_with("Rows") { "rows" } else { "cols" };
+                let css = n.map_or(sv.to_string(), |n| format!("{}px", fmt(n)));
+                Some(format!("auto-{p}-{}", arb(&css)))
+            }
+            "justifyItems" | "justifySelf" | "placeItems" | "placeSelf" => {
+                let p = k.replace("Items", "-items").replace("Self", "-self");
+                let same = |a: &&(&str, &str)| {
+                    a.1.trim_start_matches("flex-") == sv.trim_start_matches("flex-")
+                };
+                ALIGN.iter().find(same).map(|a| format!("{p}-{}", a.0))
+            }
+            "alignContent" => JUSTIFY
+                .iter()
+                .find(|a| a.1 == sv)
+                .map(|a| format!("content-{}", a.0)),
             "flexDirection" => Some(
                 match sv {
                     "column" => "flex-col",
@@ -538,7 +581,11 @@ pub fn styles(class: &str) -> Map<String, Value> {
             s.insert(k.into(), v);
         };
         match c {
-            "flex" => set("display", json!("flex")),
+            "flex" | "grid" | "inline-flex" | "inline-grid" => set("display", json!(c)),
+            "grid-flow-row" => set("gridAutoFlow", json!("row")),
+            "grid-flow-col" => set("gridAutoFlow", json!("column")),
+            "grid-flow-dense" | "grid-flow-row-dense" => set("gridAutoFlow", json!("dense")),
+            "grid-flow-col-dense" => set("gridAutoFlow", json!("column dense")),
             "hidden" => set("display", json!("none")),
             "flex-col" => set("flexDirection", json!("column")),
             "flex-row" => set("flexDirection", json!("row")),
@@ -576,14 +623,75 @@ pub fn styles(class: &str) -> Map<String, Value> {
                 };
                 // Two-part prefixes first.
                 let (prefix, v) = match (prefix, v.split_once('-')) {
-                    ("gap" | "min" | "max" | "mix", Some((p2, rest)))
-                        if matches!(p2, "x" | "y" | "w" | "h" | "blend") =>
+                    (
+                        "gap" | "min" | "max" | "mix" | "grid" | "col" | "row" | "auto" | "justify"
+                        | "place",
+                        Some((p2, rest)),
+                    ) if matches!(
+                        p2,
+                        "x" | "y"
+                            | "w"
+                            | "h"
+                            | "blend"
+                            | "cols"
+                            | "rows"
+                            | "span"
+                            | "start"
+                            | "end"
+                            | "items"
+                            | "self"
+                    ) =>
                     {
                         (format!("{prefix}-{p2}"), rest)
                     }
                     _ => (prefix.to_string(), v),
                 };
                 match prefix.as_str() {
+                    "grid-cols" | "grid-rows" | "auto-cols" | "auto-rows" => {
+                        let own = match v {
+                            "auto" => Some("auto".into()),
+                            "min" => Some("min-content".into()),
+                            "max" => Some("max-content".into()),
+                            "fr" => Some("minmax(0, 1fr)".into()),
+                            n if n.parse::<u16>().is_ok() => {
+                                Some(format!("repeat({n}, minmax(0, 1fr))"))
+                            }
+                            v => arbitrary(v),
+                        };
+                        let (kind, axis) = prefix.split_once('-').unwrap_or_default();
+                        let kind = if kind == "grid" { "Template" } else { "Auto" };
+                        let axis = if axis == "rows" { "Rows" } else { "Columns" };
+                        let key = format!("grid{kind}{axis}");
+                        own.into_iter()
+                            .for_each(|x| set(&key, crate::html::value(&key, &x)));
+                    }
+                    "col" | "row" | "col-span" | "row-span" | "col-start" | "row-start"
+                    | "col-end" | "row-end" => {
+                        let (axis, part) = prefix.split_once('-').unwrap_or((&prefix, ""));
+                        let key = if axis == "row" {
+                            "gridRow"
+                        } else {
+                            "gridColumn"
+                        };
+                        let v = arbitrary(v).unwrap_or(v.into());
+                        match part {
+                            "span" if v == "full" => set(key, json!("1 / -1")),
+                            "span" => set(key, json!(format!("span {v}"))),
+                            "start" => set(&format!("{key}Start"), json!(v)),
+                            "end" => set(&format!("{key}End"), json!(v)),
+                            _ => set(key, json!(v)),
+                        }
+                    }
+                    "justify-items" | "justify-self" | "place-items" | "place-self" => {
+                        let key = prefix.replace("-items", "Items").replace("-self", "Self");
+                        let known = ALIGN.iter().find(|a| a.0 == v);
+                        known.into_iter().for_each(|a| set(&key, json!(a.1)));
+                    }
+                    "content" => JUSTIFY
+                        .iter()
+                        .find(|a| a.0 == v)
+                        .into_iter()
+                        .for_each(|a| set("alignContent", json!(a.1))),
                     "items" => ALIGN
                         .iter()
                         .find(|a| a.0 == v)
@@ -779,6 +887,22 @@ mod tests {
             styles("md:flex hover:bg-red-500 bg-[linear-gradient(90deg,_#000,_#fff)]")["backgroundImage"],
             "linear-gradient(90deg, #000, #fff)"
         );
+        let grid = json!({ "display": "grid", "gridTemplateColumns": "repeat(3, minmax(0, 1fr))",
+            "gridTemplateRows": "auto 1fr", "gridColumn": "span 2", "gridRow": "1 / -1", "gridAutoRows": "120px",
+            "justifyItems": "center", "alignContent": "space-between" });
+        let grid = grid.as_object().unwrap();
+        let (cls, rest) = classes(grid, false);
+        assert_eq!(
+            cls.join(" "),
+            "content-between grid auto-rows-[120px] col-span-2 row-span-full grid-cols-3 grid-rows-[auto_1fr] \
+            justify-items-center"
+        );
+        assert!(rest.is_empty(), "{rest:?}");
+        let mut back = styles(&cls.join(" "));
+        assert_eq!(back.remove("gridAutoRows"), Some(json!(120.0)));
+        let mut want = grid.clone();
+        want.remove("gridAutoRows");
+        assert_eq!(back, want);
         let s = styles("leading-6 tracking-tight shadow-lg bg-[length:100%_100%]");
         assert_eq!(s["lineHeight"], "24px");
         assert_eq!(s["letterSpacing"], "-0.025em");
