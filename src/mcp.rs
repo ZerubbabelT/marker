@@ -150,6 +150,8 @@ fn respond(
                 gridColumn:'span 2') so frames reflow when resized; use position:absolute only for overlapping decoration. \
                 New artboards get a free place in rows of about four, so don't set their left or top. If you do arrange \
                 them, use rows instead of one long line, and check get_basic_info so none overlap. \
+                To build a design in a codebase, find it with get_basic_info (or get_selection for what the user has \
+                selected), read it with get_screenshot, and work from the code get_jsx gives. \
                 Omit fileId to use the file open in the app when you start; you stay on it if the user opens another. \
                 To switch, pass a fileId once (list_files has them). If the file is still called Untitled, name it with rename_file."
         })),
@@ -380,8 +382,10 @@ pub fn tools() -> Value {
         ),
         tool(
             "get_jsx",
-            "React JSX with inline styles for a node subtree.",
-            json!({ "nodeId": { "type": "string" } }),
+            "A design as code for the user's codebase: a React module of a node and all in it, with Tailwind classes \
+             (or inline styles, for a project without Tailwind), and the theme colors, fonts and pictures it needs. \
+             Sizes, colors and icons are exact, so work from this, not from a screenshot.",
+            json!({ "nodeId": { "type": "string" }, "styles": { "enum": ["tailwind", "inline"], "description": "Default tailwind" } }),
             &["nodeId"]
         ),
     ])
@@ -413,6 +417,18 @@ pub fn call(app: &App, from: u64, name: &str, a: &Value) -> Result<Value, String
             )));
         }
         return Ok(json!(content));
+    }
+    if name == "get_jsx" {
+        let d = open(app, a)?.1;
+        let id = a["nodeId"].as_str().unwrap_or("");
+        if d["nodes"].get(id).is_none() {
+            return Err(format!("No node {id}"));
+        }
+        let code = crate::code::react(&d, id, a["styles"] != "inline");
+        return Ok(json!([
+            text(code.module),
+            text(format!("{}{IN_A_PROJECT}", code.needs))
+        ]));
     }
     if name == "get_guide" {
         return Ok(json!([text(GUIDE.into())]));
@@ -462,6 +478,13 @@ pub fn call(app: &App, from: u64, name: &str, a: &Value) -> Result<Value, String
 
 /// How to design in marker, for `get_guide` and the built-in agent.
 pub const GUIDE: &str = include_str!("../assets/design-guide.md");
+
+/// What an agent does with a design's code.
+const IN_A_PROJECT: &str = "To put this in the project: follow how its code is written. Use its own components, \
+    theme colors and fonts where they match, and real tags (button, a, h1, ul). Turn layers that repeat into one \
+    component and a list of data. The outermost width and height are the artboard's: let the page fill its window, \
+    and make it work on narrower ones. Keep every other size, space and color as it is here. Then compare the page \
+    with get_screenshot of the design.";
 
 fn text(t: String) -> Value {
     json!({ "type": "text", "text": t })
@@ -826,8 +849,7 @@ fn call_text(app: &App, from: u64, name: &str, a: &Value) -> Result<String, Stri
                     continue;
                 };
                 let base = crate::canvas::parent_of(&d, &id)
-                    .and_then(|p| layout.rect(&p))
-                    .map_or(crate::geom::Pos2::ZERO, |p| p.min);
+                    .map_or(crate::geom::Pos2::ZERO, |p| layout.inside(&p));
                 let mut s = Value::Object(layout.styles(&id).cloned().unwrap_or_default());
                 for (k, v) in [
                     ("x", r.min.x - base.x),
@@ -871,7 +893,6 @@ fn call_text(app: &App, from: u64, name: &str, a: &Value) -> Result<String, Stri
             let lines: Vec<String> = names.iter().filter_map(|n| n.as_str()).map(line).collect();
             return Ok(lines.join("\n"));
         }
-        "get_jsx" => return Ok(doc::to_jsx(&d, &node("nodeId")?, 0)),
         _ => return Err(format!("Unknown tool {name}")),
     };
     let n = apply(edits);
@@ -1210,16 +1231,11 @@ mod tests {
         );
 
         let jsx = tool(&app, "get_jsx", json!({ "nodeId": "headline" }));
-        let jsx = jsx.as_str().unwrap();
+        let code = jsx.as_str().unwrap();
         assert!(
-            jsx.starts_with("<div style={{ alignItems: \"flex-end\", display: \"flex\""),
-            "{jsx}"
+            code.starts_with("export default function Headline() {"),
+            "{code}"
         );
-        assert!(
-            jsx.contains("fontSize: 190")
-                && jsx.contains("Hello, World")
-                && jsx.contains("height: 34, width: 34 }} />"),
-            "{jsx}"
-        );
+        assert!(code.contains("Hello, World"), "{code}");
     }
 }

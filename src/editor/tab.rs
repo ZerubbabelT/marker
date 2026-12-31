@@ -73,7 +73,8 @@ pub enum Drag {
         handle: (i8, i8),
         start: Pos2,
         rect: Rect,
-        parent: Option<Rect>,
+        /// Where the parent's `left` and `top` start from.
+        base: Pos2,
         others: Vec<Rect>,
         xf: crate::canvas::Xf,
     },
@@ -731,7 +732,10 @@ impl Tab {
             let st = canvas::styles(&self.doc, id);
             let px = |k: &str| st.get(k).and_then(canvas::num).unwrap_or(0.0);
             let parent = canvas::parent_of(&self.doc, id).filter(|p| *p != self.page);
-            let base = parent.map_or(Pos2::ZERO, |p| self.world_rect(&p).min);
+            let base = parent.map_or(Pos2::ZERO, |p| {
+                let [top, _, _, left] = canvas::borders(&canvas::styles(&self.doc, &p));
+                self.world_rect(&p).min + Vec2::new(left, top)
+            });
             Rect::from_min_size(
                 base + Vec2::new(px("left"), px("top")),
                 Vec2::new(px("width"), px("height")),
@@ -853,11 +857,7 @@ impl Tab {
             .find(|id| !self.is_text(id))
             .unwrap_or(self.page.clone());
         let inside = parent != self.page;
-        let origin = if inside {
-            self.layout.rect(&parent).map_or(Pos2::ZERO, |p| p.min)
-        } else {
-            Pos2::ZERO
-        };
+        let origin = self.layout.inside(&parent);
         let (w, h) = (r.width().max(1.0), r.height().max(1.0));
         let mut styles = json!({
             "left": (r.min.x - origin.x).round(), "top": (r.min.y - origin.y).round(),
@@ -1297,11 +1297,7 @@ impl Tab {
         let origin = roots.first().map(|r| rect_of(r).min).unwrap_or(Pos2::ZERO);
         let on_page = parent == self.page;
         let free = on_page || !self.lays_out(parent);
-        let parent_min = if on_page {
-            Pos2::ZERO
-        } else {
-            self.layout.rect(parent).map_or(Pos2::ZERO, |r| r.min)
-        };
+        let parent_min = self.layout.inside(parent);
         let (mut edits, mut new) = (vec![], vec![]);
         let mut last = after;
         for r in &roots {
@@ -1366,8 +1362,10 @@ impl Tab {
 
     /// An SVG file as an image layer: drawn at 2× for sharpness, placed at its own size.
     pub fn add_svg(&mut self, srv: &server::App, svg: &[u8], at: Pos2, label: &str) -> bool {
-        crate::images::svg_png(svg, None)
-            .is_some_and(|(png, k)| self.add_image_as(srv, &png, at, 1.0 / k, label))
+        crate::images::svg_png(svg, None).is_some_and(|(png, k)| {
+            crate::images::keep_drawing(&self.file, &png, svg);
+            self.add_image_as(srv, &png, at, 1.0 / k, label)
+        })
     }
 
     /// `scale`: layer size per image pixel (½ for a 2× raster).
@@ -1581,11 +1579,7 @@ impl Tab {
         let w = self.new_id();
         let mut styles = Map::new();
         if free {
-            let base = if on_page {
-                Pos2::ZERO
-            } else {
-                self.layout.rect(&parent).map_or(Pos2::ZERO, |r| r.min)
-            };
+            let base = self.layout.inside(&parent);
             styles.insert("left".into(), json!((bounds.min.x - base.x).round()));
             styles.insert("top".into(), json!((bounds.min.y - base.y).round()));
             styles.insert("width".into(), json!(bounds.width().round()));
@@ -1656,11 +1650,7 @@ impl Tab {
             .and_then(|k| self.sort_key(k));
         let on_page = parent == self.page;
         let placed = !on_page && self.lays_out(&parent);
-        let base = if on_page {
-            Pos2::ZERO
-        } else {
-            self.layout.rect(&parent).map_or(Pos2::ZERO, |r| r.min)
-        };
+        let base = self.layout.inside(&parent);
         let mut edits = vec![];
         let mut last = self.sort_key(&w);
         for k in &kids {

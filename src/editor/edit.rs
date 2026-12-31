@@ -170,7 +170,7 @@ pub fn create_at(tab: &mut Tab, srv: &server::App, parent: &str, tool: Tool, r: 
         styles["left"] = json!(r.min.x.round());
         styles["top"] = json!(r.min.y.round());
     } else if !tab.lays_out(parent) {
-        let base = tab.layout.rect(parent).map_or(Pos2::ZERO, |p| p.min);
+        let base = tab.layout.inside(parent);
         styles["position"] = json!("absolute");
         styles["left"] = json!((r.min.x - base.x).round());
         styles["top"] = json!((r.min.y - base.y).round());
@@ -216,8 +216,7 @@ pub fn drop_target(tab: &Tab, id: &str, w: Pos2) -> Option<DropTarget> {
         Some("column" | "column-reverse")
     );
     let pr = tab.layout.rect(parent)?;
-    let [pt, pr_, pb, pl] = canvas::padding(&s);
-    let content = Rect::from_min_max(pr.min + Vec2::new(pl, pt), pr.max - Vec2::new(pr_, pb));
+    let content = canvas::content_box(&s, pr);
     let kids: Vec<Rect> = doc::children(&tab.doc, parent)
         .iter()
         .filter(|k| *k != id)

@@ -668,7 +668,11 @@ pub fn css(styles: &Map<String, Value>) -> String {
 /// Render a node subtree as HTML. Nodes are CSS boxes, so this is close to what the editor shows.
 pub fn to_html(doc: &Value, id: &str) -> String {
     let n = &doc["nodes"][id];
-    let (layer, spans) = rich::for_html(n);
+    let kids: Vec<String> = children(doc, id)
+        .into_iter()
+        .filter(|k| crate::code::shown(doc, k))
+        .collect();
+    let (layer, spans) = crate::code::styles(doc, n, &kids);
     let style = css(&layer);
     let words = || {
         let attrs = |s: &Map<String, Value>| format!(r#" style="{}""#, escape(&css(s)));
@@ -677,7 +681,7 @@ pub fn to_html(doc: &Value, id: &str) -> String {
     let inner: String = match (n["textValue"].as_str(), path_svg(n, false)) {
         (Some(_), _) => words(),
         (_, Some(svg)) => svg,
-        _ => children(doc, id).iter().map(|c| to_html(doc, c)).collect(),
+        _ => kids.iter().map(|c| to_html(doc, c)).collect(),
     };
     format!(
         r#"<div data-id="{}" data-component="{}" style="{style}">{inner}</div>"#,
@@ -701,46 +705,13 @@ pub fn path_svg(n: &Value, jsx: bool) -> Option<String> {
     ))
 }
 
-/// A node subtree as React JSX with inline style objects.
-pub fn to_jsx(doc: &Value, id: &str, depth: usize) -> String {
-    let n = &doc["nodes"][id];
-    let pad = "  ".repeat(depth);
-    let attrs = |s: &Map<String, Value>| {
-        let style = sorted(s).into_iter().filter(|(_, v)| !v.is_null());
-        let style: Vec<String> = style.map(|(k, v)| format!("{k}: {v}")).collect();
-        match style.is_empty() {
-            true => String::new(),
-            false => format!(" style={{{{ {} }}}}", style.join(", ")),
-        }
-    };
-    let (layer, spans) = rich::for_html(n);
-    let words = format!("{pad}  {}", rich::markup(&spans, attrs, jsx_text));
-    let attrs = attrs(&layer);
-    let tag = if n["textValue"].is_string() {
-        "p"
-    } else {
-        "div"
-    };
-    let inner: Vec<String> = match n["textValue"].as_str() {
-        Some(_) => vec![words],
-        None if let Some(svg) = path_svg(n, true) => vec![format!("{pad}  {svg}")],
-        None => children(doc, id)
-            .iter()
-            .map(|c| to_jsx(doc, c, depth + 1))
-            .collect(),
-    };
-    if inner.is_empty() {
-        format!("{pad}<{tag}{attrs} />")
-    } else {
-        format!("{pad}<{tag}{attrs}>\n{}\n{pad}</{tag}>", inner.join("\n"))
-    }
-}
-
+/// Words as JSX. What React would read as code, or as an entity, goes in quotes.
 pub fn jsx_text(t: &str) -> String {
-    let line = |l: &str| match l.chars().any(|c| "{}<>".contains(c)) {
-        true => format!("{{{}}}", json!(l)),
-        false => l.to_string(),
-    };
+    let line =
+        |l: &str| match l.contains(['{', '}', '<', '>']) || l.contains('&') && l.contains(';') {
+            true => format!("{{{}}}", json!(l)),
+            false => l.to_string(),
+        };
     let lines: Vec<String> = t.split('\n').map(line).collect();
     lines.join("<br />")
 }

@@ -1,4 +1,4 @@
-//! Tailwind both ways: node styles → classes (Copy as React + Tailwind) and classes → styles (pasting HTML).
+//! Tailwind both ways: node styles → classes (designs as code, see `code`) and classes → styles (pasting HTML).
 //! Scale values where the style matches one exactly, arbitrary values (`w-[1440px]`) otherwise.
 use crate::{canvas, doc};
 use serde_json::{Map, Value, json};
@@ -190,14 +190,15 @@ const PALETTE: &[(&str, [&str; 11])] = &[
     ),
 ];
 
-fn fmt(v: f32) -> String {
+pub fn fmt(v: f32) -> String {
     let s = format!("{v:.3}");
     s.trim_end_matches('0').trim_end_matches('.').to_string()
 }
 
 /// `[value]` with spaces as underscores, Tailwind's arbitrary-value syntax.
 fn arb(v: &str) -> String {
-    format!("[{}]", v.trim().replace(' ', "_"))
+    let v = v.trim().replace('"', "'").replace(", ", ",");
+    format!("[{}]", v.split_whitespace().collect::<Vec<_>>().join("_"))
 }
 
 /// A spacing length: the scale step when there is one, else `[Npx]`.
@@ -212,43 +213,193 @@ fn len(v: &Value) -> String {
     match v {
         Value::String(s) if s.trim() == "100%" => "full".into(),
         Value::String(s) if s.trim() == "fit-content" => "fit".into(),
+        Value::String(s) if s.trim() == "auto" => "auto".into(),
         Value::String(s) if canvas::num(v).is_none() => arb(s),
         _ => space(canvas::num(v).unwrap_or(0.0)),
     }
 }
 
+/// A color as it's written after `bg-`: a theme color's name, else the exact one. Not Tailwind's own names, whose
+/// colors changed between its versions.
 fn color(c: &str) -> String {
-    let lower = c.trim().to_ascii_lowercase();
-    match lower.as_str() {
+    match c.trim().to_ascii_lowercase().as_str() {
         "#ffffff" | "#fff" | "white" => return "white".into(),
         "#000000" | "#000" | "black" => return "black".into(),
         "transparent" => return "transparent".into(),
         _ => {}
     }
-    for (hue, hexes) in PALETTE {
-        if let Some(i) = hexes.iter().position(|h| lower == format!("#{h}")) {
-            return format!("{hue}-{}", SHADES[i]);
-        }
+    let token = c.trim().strip_prefix("var(--color-");
+    match token.and_then(|t| t.strip_suffix(')')) {
+        Some(name) if !name.contains([',', '(']) => name.into(),
+        _ => arb(c),
     }
-    arb(c)
 }
 
-/// Tailwind classes for `s`, plus whatever has no class (left as inline style). `root` drops the artboard's position.
+/// `4`, or `[17px]`, with its minus in front: `-mt-4`.
+fn signed(prefix: &str, v: &Value) -> Option<String> {
+    Some(match (v.as_str().map(str::trim), canvas::num(v)) {
+        (Some("auto"), _) => format!("{prefix}-auto"),
+        (_, Some(n)) if n < 0.0 => format!("-{prefix}-{}", space(-n)),
+        (_, Some(n)) => format!("{prefix}-{}", space(n)),
+        (Some(css), _) => format!("{prefix}-{}", arb(css)),
+        _ => return None,
+    })
+}
+
+/// One border's classes: `border-b border-dashed border-b-[#eee]`.
+fn line(prefix: &str, css: &str) -> String {
+    let (w, c) = canvas::border(css);
+    if w == 0.0 {
+        return format!("{prefix}-0");
+    }
+    let wide = match w {
+        2.0 | 4.0 | 8.0 => fmt(w),
+        _ => arb(&format!("{}px", fmt(w))),
+    };
+    let mut out = match (w == 1.0, prefix) {
+        // Without a number it's 3px in Tailwind 3.
+        (true, "outline") => "outline outline-1".into(),
+        (true, _) => prefix.to_string(),
+        (_, "outline") => format!("outline outline-{wide}"),
+        _ => format!("{prefix}-{wide}"),
+    };
+    let kind = canvas::words(css).find(|w| matches!(*w, "dashed" | "dotted" | "double"));
+    if let Some(kind) = kind {
+        out += &format!(" {}-{kind}", prefix.split('-').next().unwrap_or(prefix));
+    }
+    out + &format!(" {prefix}-{}", color(&c))
+}
+
+/// The order classes are written in: where a box is, how it lays out, its size, then its looks and its text's.
+const ORDER: &[&str] = &[
+    "position",
+    "top",
+    "right",
+    "bottom",
+    "left",
+    "zIndex",
+    "gridArea",
+    "gridColumn",
+    "gridRow",
+    "display",
+    "flexDirection",
+    "flexWrap",
+    "gridTemplateColumns",
+    "gridTemplateRows",
+    "gridAutoFlow",
+    "gridAutoColumns",
+    "gridAutoRows",
+    "placeItems",
+    "alignItems",
+    "justifyItems",
+    "alignContent",
+    "justifyContent",
+    "gap",
+    "rowGap",
+    "columnGap",
+    "alignSelf",
+    "justifySelf",
+    "placeSelf",
+    "flex",
+    "flexGrow",
+    "flexShrink",
+    "flexBasis",
+    "width",
+    "minWidth",
+    "maxWidth",
+    "height",
+    "minHeight",
+    "maxHeight",
+    "aspectRatio",
+    "margin",
+    "marginTop",
+    "marginRight",
+    "marginBottom",
+    "marginLeft",
+    "padding",
+    "overflow",
+    "borderRadius",
+    "border",
+    "borderTop",
+    "borderRight",
+    "borderBottom",
+    "borderLeft",
+    "outline",
+    "background",
+    "backgroundColor",
+    "backgroundImage",
+    "backgroundSize",
+    "backgroundPosition",
+    "fill",
+    "stroke",
+    "strokeWidth",
+    "fontFamily",
+    "fontSize",
+    "fontWeight",
+    "fontStyle",
+    "lineHeight",
+    "letterSpacing",
+    "textAlign",
+    "textTransform",
+    "textDecoration",
+    "whiteSpace",
+    "color",
+];
+
+/// Tailwind classes for `s`, plus whatever has no class (left as inline style). `root` drops the artboard's
+/// position. They mean the same in Tailwind 3 and 4.
 pub fn classes(s: &Map<String, Value>, root: bool) -> (Vec<String>, Map<String, Value>) {
     let mut out = vec![];
     let mut rest = Map::new();
     let str_of = |k: &str| s.get(k).and_then(|v| v.as_str()).unwrap_or("");
-    let absolute = str_of("position") == "absolute";
-    if absolute && !root {
-        out.push("absolute".into());
-    }
-    for (k, v) in doc::sorted(s) {
-        let sv = v.as_str().unwrap_or("");
+    let absolute = str_of("position") == "absolute" && !root;
+    let mut styles = doc::sorted(s);
+    let rank = |k: &str| ORDER.iter().position(|o| *o == k).unwrap_or(ORDER.len());
+    styles.sort_by_key(|(k, _)| rank(k));
+    // Padding as the fewest classes that say it, whichever keys it's in.
+    let sides = |all: &str,
+                 x: &'static str,
+                 y: &'static str,
+                 each: [&'static str; 4],
+                 [t, r, b, l]: [Value; 4]| {
+        let of = |p: &str, v: &Value| signed(p, v);
+        let list = if t == r && r == b && b == l {
+            vec![of(all, &t)]
+        } else {
+            let [pt, pr, pb, pl] = each;
+            let one =
+                |both: &'static str, a: (&'static str, Value), b: (&'static str, Value)| match a.1
+                    == b.1
+                {
+                    true => vec![(both, a.1)],
+                    false => vec![a, b],
+                };
+            let mut list = one(x, (pr, r), (pl, l));
+            list.extend(one(y, (pt, t), (pb, b)));
+            list.retain(|(_, v)| canvas::num(v) != Some(0.0));
+            list.iter().map(|(p, v)| of(p, v)).collect()
+        };
+        list.into_iter().flatten().collect::<Vec<_>>().join(" ")
+    };
+    let mut padded = false;
+    let norm = |v: &str| match v {
+        "start" => "flex-start".to_string(),
+        "end" => "flex-end".to_string(),
+        v => v.to_string(),
+    };
+    for (k, v) in styles {
+        let sv = v.as_str().unwrap_or("").trim();
         let n = canvas::num(v);
+        let named = |list: &[(&str, &str)], p: &str| {
+            let a = list.iter().find(|a| a.1 == norm(sv));
+            a.map(|a| format!("{p}-{}", a.0))
+        };
         let c: Option<String> = match k.as_str() {
-            "display" if sv == "flex" => Some("flex".into()),
-            "display" if sv == "grid" => Some("grid".into()),
-            "display" if sv == "none" => Some("hidden".into()),
+            "display" => match sv {
+                "flex" | "grid" | "block" => Some(sv.into()),
+                "none" => Some("hidden".into()),
+                _ => None,
+            },
             "gridTemplateColumns" | "gridTemplateRows" => {
                 let p = if k.ends_with("Rows") { "rows" } else { "cols" };
                 let css = n.map_or(sv.to_string(), |n| format!("{}px", fmt(n)));
@@ -280,67 +431,114 @@ pub fn classes(s: &Map<String, Value>, root: bool) -> (Vec<String>, Map<String, 
                 let css = n.map_or(sv.to_string(), |n| format!("{}px", fmt(n)));
                 Some(format!("auto-{p}-{}", arb(&css)))
             }
-            "justifyItems" | "justifySelf" | "placeItems" | "placeSelf" => {
-                let p = k.replace("Items", "-items").replace("Self", "-self");
-                let same = |a: &&(&str, &str)| {
-                    a.1.trim_start_matches("flex-") == sv.trim_start_matches("flex-")
-                };
-                ALIGN.iter().find(same).map(|a| format!("{p}-{}", a.0))
-            }
-            "alignContent" => JUSTIFY
-                .iter()
-                .find(|a| a.1 == sv)
-                .map(|a| format!("content-{}", a.0)),
+            "justifyItems" => named(ALIGN, "justify-items"),
+            "justifySelf" => named(ALIGN, "justify-self"),
+            "placeItems" => named(ALIGN, "place-items"),
+            "placeSelf" => named(ALIGN, "place-self"),
+            "alignContent" => named(JUSTIFY, "content"),
+            "alignItems" => named(ALIGN, "items"),
+            "alignSelf" => named(ALIGN, "self"),
+            "justifyContent" => named(JUSTIFY, "justify"),
             "flexDirection" => Some(
                 match sv {
                     "column" => "flex-col",
                     "row-reverse" => "flex-row-reverse",
                     "column-reverse" => "flex-col-reverse",
-                    _ => "flex-row",
+                    _ => "", // a row to begin with
                 }
                 .into(),
             ),
             "flexWrap" if sv == "wrap" => Some("flex-wrap".into()),
-            "alignItems" => ALIGN
-                .iter()
-                .find(|a| a.1 == sv)
-                .map(|a| format!("items-{}", a.0)),
-            "alignSelf" => ALIGN
-                .iter()
-                .find(|a| a.1 == sv)
-                .map(|a| format!("self-{}", a.0)),
-            "justifyContent" => JUSTIFY
-                .iter()
-                .find(|a| a.1 == sv)
-                .map(|a| format!("justify-{}", a.0)),
-            "gap" => n.map(|n| format!("gap-{}", space(n))),
+            "flexWrap" if sv == "nowrap" => Some(String::new()),
+            "flex" => Some(match sv {
+                "1" | "1 1 0" | "1 1 0%" | "1 1 0px" => "flex-1".into(),
+                "" if n == Some(1.0) => "flex-1".into(),
+                "auto" | "1 1 auto" => "flex-auto".into(),
+                "none" | "0 0 auto" => "flex-none".into(),
+                _ => format!("flex-{}", arb(&n.map_or(sv.into(), fmt))),
+            }),
+            "flexBasis" => signed("basis", v),
+            "gap" => match canvas::four(v).map(|g| [canvas::num(&g[0]), canvas::num(&g[1])]) {
+                Some([Some(r), Some(c)]) if r == c => Some(format!("gap-{}", space(r))),
+                Some([Some(r), Some(c)]) => Some(format!("gap-x-{} gap-y-{}", space(c), space(r))),
+                _ => None,
+            },
+            "rowGap" | "columnGap" if s.get("rowGap") == s.get("columnGap") => {
+                let once = (k == "rowGap").then_some(n).flatten();
+                Some(once.map_or(String::new(), |n| format!("gap-{}", space(n))))
+            }
             "rowGap" => n.map(|n| format!("gap-y-{}", space(n))),
             "columnGap" => n.map(|n| format!("gap-x-{}", space(n))),
             "padding" | "paddingTop" | "paddingRight" | "paddingBottom" | "paddingLeft" => {
-                Some(String::new())
+                let all = canvas::padding(s).map(|p| json!(p));
+                let once = !std::mem::replace(&mut padded, true);
+                let css = || sides("p", "px", "py", ["pt", "pr", "pb", "pl"], all);
+                Some(if once { css() } else { String::new() })
             }
+            "margin" => {
+                canvas::four(v).map(|m| sides("m", "mx", "my", ["mt", "mr", "mb", "ml"], m))
+            }
+            "marginTop" => signed("mt", v),
+            "marginRight" => signed("mr", v),
+            "marginBottom" => signed("mb", v),
+            "marginLeft" => signed("ml", v),
             "width" => Some(format!("w-{}", len(v))),
             "height" => Some(format!("h-{}", len(v))),
             "minWidth" => Some(format!("min-w-{}", len(v))),
             "maxWidth" => Some(format!("max-w-{}", len(v))),
-            "left" | "top" | "position" if root => Some(String::new()),
-            "position" => Some(String::new()),
-            "left" | "top" | "right" | "bottom" if absolute => Some(format!("{k}-{}", len(v))),
+            "minHeight" => Some(format!("min-h-{}", len(v))),
+            "maxHeight" => Some(format!("max-h-{}", len(v))),
+            "aspectRatio" => Some(match n {
+                Some(n) if n == 1.0 => "aspect-square".into(),
+                Some(n) => format!("aspect-{}", arb(&fmt(n))),
+                None => format!("aspect-{}", arb(&sv.replace(' ', ""))),
+            }),
+            "position" => match sv {
+                "absolute" if absolute => Some("absolute".into()),
+                "relative" => Some("relative".into()),
+                _ => Some(String::new()),
+            },
+            "left" | "top" | "right" | "bottom" if absolute => match len(v).as_str() {
+                "full" => Some(format!("{k}-full")),
+                _ => signed(k, v),
+            },
+            "left" | "top" if root => Some(String::new()),
+            "zIndex" => n.map(|n| format!("z-{}", arb(&fmt(n)))),
+            "rotate" => Some(format!("rotate-{}", arb(sv))),
             "background" | "backgroundColor"
                 if !sv.contains("gradient(") && !sv.contains("url(") =>
             {
                 Some(format!("bg-{}", color(sv)))
             }
-            "background" | "backgroundImage" => Some(format!("bg-{}", arb(sv))),
+            // One picture or gradient; a shorthand with more in it isn't a `bg-[…]`.
+            "background" | "backgroundImage"
+                if canvas::words(sv).count() == 1 || k == "backgroundImage" =>
+            {
+                Some(format!("bg-{}", arb(sv)))
+            }
             "backgroundSize" => Some(match sv {
                 "cover" => "bg-cover".into(),
                 "contain" => "bg-contain".into(),
                 _ => format!("bg-{}", arb(&format!("length:{sv}"))),
             }),
             "backgroundPosition" if sv == "center" => Some("bg-center".into()),
+            "backgroundRepeat" if sv == "no-repeat" => Some("bg-no-repeat".into()),
+            "fill" | "stroke" => Some(format!(
+                "{k}-{}",
+                if sv == "none" { sv.into() } else { color(sv) }
+            )),
+            "strokeWidth" => n.map(|n| format!("stroke-{}", arb(&format!("{}px", fmt(n))))),
             "color" => Some(format!("text-{}", color(sv))),
+            "fontFamily" => Some(match sv.starts_with("var(") {
+                true => format!("font-[family-name:{sv}]"),
+                false => format!("font-{}", arb(&quoted(sv))),
+            }),
+            // A named size sets the line height too, so only beside one of its own.
             "fontSize" => n.map(|n| {
-                TEXT.iter().find(|t| t.1 == n).map_or_else(
+                let size = TEXT
+                    .iter()
+                    .find(|t| t.1 == n && s.contains_key("lineHeight"));
+                size.map_or_else(
                     || format!("text-{}", arb(&format!("{}px", fmt(n)))),
                     |t| format!("text-{}", t.0),
                 )
@@ -348,141 +546,109 @@ pub fn classes(s: &Map<String, Value>, root: bool) -> (Vec<String>, Map<String, 
             "fontWeight" => Some(canvas::weight(s))
                 .and_then(|w| WEIGHT.iter().find(|x| x.1 == w))
                 .map(|w| format!("font-{}", w.0)),
-            "lineHeight" => Some(format!(
-                "leading-{}",
-                arb(&n.filter(|_| v.is_number()).map_or(sv.to_string(), fmt))
-            )),
-            "letterSpacing" => Some(format!(
-                "tracking-{}",
-                arb(&if v.is_number() {
-                    format!("{}px", fmt(n.unwrap_or(0.0)))
+            "fontStyle" => Some(
+                if canvas::italic(s) {
+                    "italic"
                 } else {
-                    sv.to_string()
-                })
-            )),
+                    "not-italic"
+                }
+                .into(),
+            ),
+            "lineHeight" => Some(match (v.as_f64(), n) {
+                (Some(x), _) => LEADING
+                    .iter()
+                    .find(|l| l.1 == x)
+                    .map_or(format!("leading-{}", arb(&fmt(x as f32))), |l| {
+                        format!("leading-{}", l.0)
+                    }),
+                (_, Some(px)) if sv.ends_with("px") => format!("leading-{}", space(px)),
+                _ => format!("leading-{}", arb(sv)),
+            }),
+            "letterSpacing" => Some(match (v.as_f64(), TRACKING.iter().find(|t| t.1 == sv)) {
+                (Some(0.0), _) => "tracking-normal".into(),
+                (_, Some(t)) => format!("tracking-{}", t.0),
+                (Some(x), _) => format!("tracking-{}", arb(&format!("{}px", fmt(x as f32)))),
+                _ => format!("tracking-{}", arb(sv)),
+            }),
             "textAlign" => Some(format!("text-{sv}")),
-            "borderRadius" => n.map(|n| {
-                ROUNDED.iter().find(|r| r.1 == n).map_or_else(
-                    || format!("rounded-{}", arb(&format!("{}px", fmt(n)))),
-                    |r| r.0.to_string(),
-                )
+            "textTransform" if sv != "none" => Some(sv.into()),
+            "textDecoration" | "textDecorationLine"
+                if matches!(sv, "underline" | "line-through") =>
+            {
+                Some(sv.into())
+            }
+            "textDecoration" if sv == "none" => Some("no-underline".into()),
+            "whiteSpace" => Some(format!("whitespace-{sv}")),
+            "borderRadius" => Some(match n {
+                // `rounded-sm` is 2px in Tailwind 3 and 4px in 4.
+                Some(n) => ROUNDED
+                    .iter()
+                    .find(|r| (r.1 == n || n > 999.0 && r.1 > 999.0) && r.0 != "rounded-sm")
+                    .map_or_else(
+                        || format!("rounded-{}", arb(&format!("{}px", fmt(n)))),
+                        |r| r.0.to_string(),
+                    ),
+                None => format!("rounded-{}", arb(sv)),
             }),
-            "opacity" => n.map(|n| format!("opacity-{}", arb(&fmt(n)))),
+            "borderTopLeftRadius" => {
+                n.map(|n| format!("rounded-tl-{}", arb(&format!("{}px", fmt(n)))))
+            }
+            "borderTopRightRadius" => {
+                n.map(|n| format!("rounded-tr-{}", arb(&format!("{}px", fmt(n)))))
+            }
+            "borderBottomLeftRadius" => {
+                n.map(|n| format!("rounded-bl-{}", arb(&format!("{}px", fmt(n)))))
+            }
+            "borderBottomRightRadius" => {
+                n.map(|n| format!("rounded-br-{}", arb(&format!("{}px", fmt(n)))))
+            }
+            "opacity" => n.map(|n| match (n * 100.0).round() {
+                p if p % 5.0 == 0.0 && (p / 100.0 - n).abs() < 1e-4 => format!("opacity-{p}"),
+                _ => format!("opacity-{}", arb(&fmt(n))),
+            }),
             "overflow" => Some(format!("overflow-{sv}")),
-            "flexGrow" => n.map(|n| {
-                if n == 1.0 {
-                    "grow".into()
-                } else {
-                    format!("grow-{}", arb(&fmt(n)))
-                }
+            "flexGrow" => n.map(|n| match n {
+                0.0 => "grow-0".into(),
+                1.0 => "grow".into(),
+                n => format!("grow-{}", arb(&fmt(n))),
             }),
-            "flexShrink" => n.map(|n| {
-                if n == 0.0 {
-                    "shrink-0".into()
-                } else {
-                    format!("shrink-{}", arb(&fmt(n)))
-                }
+            "flexShrink" => n.map(|n| match n {
+                0.0 => "shrink-0".into(),
+                1.0 => "shrink".into(),
+                n => format!("shrink-{}", arb(&fmt(n))),
             }),
             "mixBlendMode" => Some(format!("mix-blend-{sv}")),
             "boxShadow" => Some(format!("shadow-{}", arb(sv))),
-            "border" | "outline" => {
-                let (w, c) = canvas::border(sv);
-                let base = if w == 1.0 {
-                    k.clone()
-                } else {
-                    format!("{k}-{}", arb(&format!("{}px", fmt(w))))
-                };
-                Some(format!("{base} {k}-{}", color(&c)))
-            }
+            "border" | "outline" => Some(line(k, sv)),
+            "borderTop" => Some(line("border-t", sv)),
+            "borderRight" => Some(line("border-r", sv)),
+            "borderBottom" => Some(line("border-b", sv)),
+            "borderLeft" => Some(line("border-l", sv)),
+            "boxSizing" if sv == "border-box" => Some(String::new()),
             _ => None,
         };
         match c {
-            Some(c) if c.is_empty() => {}
-            Some(c) => out.extend(c.split(' ').map(String::from)),
+            Some(c) => out.extend(c.split_whitespace().map(String::from)),
             None => {
                 rest.insert(k.clone(), v.clone());
-            }
-        }
-    }
-    // Padding as the fewest classes that say it.
-    if [
-        "padding",
-        "paddingTop",
-        "paddingRight",
-        "paddingBottom",
-        "paddingLeft",
-    ]
-    .iter()
-    .any(|k| s.contains_key(*k))
-    {
-        let [t, r, b, l] = canvas::padding(s);
-        if t == r && r == b && b == l {
-            out.push(format!("p-{}", space(t)));
-        } else if t == b && l == r {
-            out.push(format!("px-{}", space(l)));
-            out.push(format!("py-{}", space(t)));
-        } else {
-            for (p, v) in [("pt", t), ("pr", r), ("pb", b), ("pl", l)] {
-                out.push(format!("{p}-{}", space(v)));
             }
         }
     }
     (out, rest)
 }
 
-/// A node subtree as a React component with Tailwind classes.
-pub fn to_react(d: &Value, id: &str) -> String {
-    let label = d["nodes"][id]["label"].as_str().unwrap_or("Design");
-    let mut name: String = label
-        .split(|c: char| !c.is_ascii_alphanumeric())
-        .filter(|w| !w.is_empty())
-        .map(|w| w[..1].to_uppercase() + &w[1..])
-        .collect();
-    if !name.starts_with(|c: char| c.is_ascii_alphabetic()) {
-        name = format!("Design{name}");
-    }
-    format!(
-        "export default function {name}() {{\n  return (\n{}\n  );\n}}\n",
-        jsx(d, id, 2, true)
-    )
-}
-
-fn jsx(d: &Value, id: &str, depth: usize, root: bool) -> String {
-    let n = &d["nodes"][id];
-    let pad = "  ".repeat(depth);
-    let attrs = |s: &Map<String, Value>, root: bool| {
-        let (cls, rest) = classes(s, root);
-        let mut attrs = String::new();
-        if !cls.is_empty() {
-            attrs += &format!(" className=\"{}\"", cls.join(" "));
-        }
-        if !rest.is_empty() {
-            let style: Vec<String> = rest.iter().map(|(k, v)| format!("{k}: {v}")).collect();
-            attrs += &format!(" style={{{{ {} }}}}", style.join(", "));
-        }
-        attrs
+/// A font list with every name in single quotes, so it can stand in a `className`.
+fn quoted(list: &str) -> String {
+    let generic = ["serif", "sans-serif", "monospace", "system-ui", "cursive"];
+    let one = |f: &str| match f.trim().trim_matches(['"', '\'']) {
+        g if generic.contains(&g) => g.to_string(),
+        f => format!("'{f}'"),
     };
-    let (layer, spans) = crate::rich::for_html(n);
-    let words = crate::rich::markup(&spans, |s| attrs(s, false), doc::jsx_text);
-    let attrs = attrs(&layer, root);
-    let tag = if n["textValue"].is_string() {
-        "p"
-    } else {
-        "div"
-    };
-    let inner: Vec<String> = match n["textValue"].as_str() {
-        Some(_) => vec![format!("{pad}  {words}")],
-        None if let Some(svg) = doc::path_svg(n, true) => vec![format!("{pad}  {svg}")],
-        None => doc::children(d, id)
-            .iter()
-            .map(|c| jsx(d, c, depth + 1, false))
-            .collect(),
-    };
-    if inner.is_empty() {
-        format!("{pad}<{tag}{attrs} />")
-    } else {
-        format!("{pad}<{tag}{attrs}>\n{}\n{pad}</{tag}>", inner.join("\n"))
-    }
+    canvas::split_args(list)
+        .into_iter()
+        .map(one)
+        .collect::<Vec<_>>()
+        .join(",")
 }
 
 /// Tailwind's named line heights, letter spacings and shadows ("" = the plain `shadow` class).
@@ -531,10 +697,33 @@ fn arbitrary(v: &str) -> Option<String> {
     Some(a.replace('_', " "))
 }
 
+/// The sides in the end of a class like `px` or `border-t`, as top 0, right 1, bottom 2, left 3.
+fn on(sides: &str) -> &'static [usize] {
+    match sides {
+        "x" => &[1, 3],
+        "y" => &[0, 2],
+        "t" => &[0],
+        "r" => &[1],
+        "b" => &[2],
+        "l" => &[3],
+        _ => &[0, 1, 2, 3],
+    }
+}
+
+fn turn(v: Value, minus: bool) -> Value {
+    match canvas::num(&v) {
+        Some(n) if minus => json!(-n),
+        _ => v,
+    }
+}
+
 /// Styles for a `class` attribute. Unknown classes are ignored.
 pub fn styles(class: &str) -> Map<String, Value> {
     let mut s = Map::new();
-    let mut pad = [None::<f32>; 4]; // t r b l
+    // Top, right, bottom, left.
+    let mut pad = [None::<f32>; 4];
+    let mut lines: [(Option<f32>, Option<String>); 4] = Default::default();
+    let mut dashes = "solid";
     let px = |v: &str| -> Option<Value> {
         if let Some(a) = v.strip_prefix('[').and_then(|a| a.strip_suffix(']')) {
             let a = a.replace('_', " ");
@@ -592,8 +781,11 @@ pub fn styles(class: &str) -> Map<String, Value> {
             "flex-col-reverse" => set("flexDirection", json!("column-reverse")),
             "flex-row-reverse" => set("flexDirection", json!("row-reverse")),
             "flex-wrap" => set("flexWrap", json!("wrap")),
-            "grow" | "flex-1" => set("flexGrow", json!(1)),
+            "grow" => set("flexGrow", json!(1)),
+            "flex-1" => set("flex", json!(1)),
+            "flex-auto" | "flex-none" => set("flex", json!(&c[5..])),
             "shrink-0" => set("flexShrink", json!(0)),
+            "border-dashed" | "border-dotted" | "border-double" => dashes = &c[7..],
             "absolute" | "relative" => set("position", json!(c)),
             "italic" => set("fontStyle", json!("italic")),
             "underline" | "line-through" => set("textDecoration", json!(c)),
@@ -602,7 +794,7 @@ pub fn styles(class: &str) -> Map<String, Value> {
             "bg-cover" => set("backgroundSize", json!("cover")),
             "bg-contain" => set("backgroundSize", json!("contain")),
             "bg-center" => set("backgroundPosition", json!("center")),
-            "border" | "outline" => {
+            "outline" => {
                 let cur = s
                     .get(c)
                     .and_then(|v| v.as_str())
@@ -618,9 +810,9 @@ pub fn styles(class: &str) -> Map<String, Value> {
                 json!(ROUNDED.iter().find(|r| r.0 == c).unwrap().1),
             ),
             _ => {
-                let Some((prefix, v)) = c.split_once('-') else {
-                    continue;
-                };
+                // A minus in front is only for margins and places.
+                let (minus, plain) = c.strip_prefix('-').map_or((false, c), |c| (true, c));
+                let (prefix, v) = plain.split_once('-').unwrap_or((plain, ""));
                 // Two-part prefixes first.
                 let (prefix, v) = match (prefix, v.split_once('-')) {
                     (
@@ -707,6 +899,9 @@ pub fn styles(class: &str) -> Map<String, Value> {
                         .find(|a| a.0 == v)
                         .into_iter()
                         .for_each(|a| set("justifyContent", json!(a.1))),
+                    "flex" => arbitrary(v)
+                        .into_iter()
+                        .for_each(|x| set("flex", crate::html::value("flex", &x))),
                     "gap" => px(v).into_iter().for_each(|x| set("gap", x)),
                     "gap-x" => px(v).into_iter().for_each(|x| set("columnGap", x)),
                     "gap-y" => px(v).into_iter().for_each(|x| set("rowGap", x)),
@@ -714,22 +909,42 @@ pub fn styles(class: &str) -> Map<String, Value> {
                     "h" => px(v).into_iter().for_each(|x| set("height", x)),
                     "min-w" => px(v).into_iter().for_each(|x| set("minWidth", x)),
                     "max-w" => px(v).into_iter().for_each(|x| set("maxWidth", x)),
+                    "min-h" => px(v).into_iter().for_each(|x| set("minHeight", x)),
+                    "max-h" => px(v).into_iter().for_each(|x| set("maxHeight", x)),
                     "left" | "top" | "right" | "bottom" => {
-                        px(v).into_iter().for_each(|x| set(&prefix, x))
+                        px(v).into_iter().for_each(|x| set(&prefix, turn(x, minus)))
+                    }
+                    "m" | "mx" | "my" | "mt" | "mr" | "mb" | "ml" => {
+                        let all = ["marginTop", "marginRight", "marginBottom", "marginLeft"];
+                        let v = if v == "auto" { Some(json!(v)) } else { px(v) };
+                        for (side, v) in on(&prefix[1..]).iter().zip(std::iter::repeat(v)) {
+                            v.into_iter().for_each(|x| set(all[*side], turn(x, minus)));
+                        }
+                    }
+                    "border" => {
+                        let (at, v) = match v.split_once('-') {
+                            Some((side @ ("t" | "r" | "b" | "l" | "x" | "y"), v)) => (side, v),
+                            _ if ["t", "r", "b", "l", "x", "y"].contains(&v) => (v, ""),
+                            _ => ("", v),
+                        };
+                        let width = match v {
+                            "" => Some(1.0),
+                            v => arbitrary(v).map_or(v.parse().ok(), |a| {
+                                a.strip_suffix("px").and_then(|n| n.parse().ok())
+                            }),
+                        };
+                        let color = col(v).and_then(|c| c.as_str().map(String::from));
+                        for side in on(at) {
+                            match width {
+                                Some(w) => lines[*side].0 = Some(w),
+                                None => lines[*side].1 = color.clone().or(lines[*side].1.take()),
+                            }
+                        }
                     }
                     "p" | "px" | "py" | "pt" | "pr" | "pb" | "pl" => {
                         if let Some(n) = px(v).and_then(|x| x.as_f64()) {
                             let n = Some(n as f32);
-                            let sides: &[usize] = match prefix.as_str() {
-                                "p" => &[0, 1, 2, 3],
-                                "px" => &[1, 3],
-                                "py" => &[0, 2],
-                                "pt" => &[0],
-                                "pr" => &[1],
-                                "pb" => &[2],
-                                _ => &[3],
-                            };
-                            for &i in sides {
+                            for &i in on(&prefix[1..]) {
                                 pad[i] = n;
                             }
                         }
@@ -764,11 +979,15 @@ pub fn styles(class: &str) -> Map<String, Value> {
                             set("color", x);
                         }
                     }
-                    "font" => WEIGHT
-                        .iter()
-                        .find(|w| w.0 == v)
-                        .into_iter()
-                        .for_each(|w| set("fontWeight", json!(w.1))),
+                    "font" => match (WEIGHT.iter().find(|w| w.0 == v), arbitrary(v)) {
+                        (Some(w), _) => set("fontWeight", json!(w.1)),
+                        (_, Some(family)) if family.parse::<f32>().is_err() => {
+                            let family = family.trim_start_matches("family-name:");
+                            set("fontFamily", json!(family));
+                        }
+                        (_, Some(weight)) => set("fontWeight", crate::html::value("", &weight)),
+                        _ => {}
+                    },
                     "leading" => {
                         let line = arbitrary(v)
                             .map(|a| crate::html::value("lineHeight", &a))
@@ -797,8 +1016,8 @@ pub fn styles(class: &str) -> Map<String, Value> {
                         .into_iter()
                         .for_each(|x| set("boxShadow", json!(x))),
                     "mix-blend" => set("mixBlendMode", json!(v)),
-                    "border" | "outline" => {
-                        let k = prefix.as_str();
+                    "outline" => {
+                        let k = "outline";
                         let (w, c) = s
                             .get(k)
                             .and_then(|v| v.as_str())
@@ -819,6 +1038,18 @@ pub fn styles(class: &str) -> Map<String, Value> {
                 }
             }
         }
+    }
+    let line = |(w, c): &(Option<f32>, Option<String>)| {
+        let w = w.filter(|w| *w > 0.0)?;
+        let c = c.as_deref().unwrap_or("#E5E7EB");
+        Some(json!(format!("{}px {dashes} {c}", fmt(w))))
+    };
+    if lines.iter().all(|l| *l == lines[0]) {
+        s.extend(line(&lines[0]).map(|l| ("border".to_string(), l)));
+    } else {
+        let sides = ["borderTop", "borderRight", "borderBottom", "borderLeft"];
+        let each = sides.iter().zip(&lines);
+        s.extend(each.filter_map(|(k, l)| Some((k.to_string(), line(l)?))));
     }
     if pad.iter().any(|p| p.is_some()) {
         let [t, r, b, l] = pad.map(|p| p.unwrap_or(0.0));
@@ -856,21 +1087,22 @@ mod tests {
         let s = json!({ "display": "flex", "flexDirection": "column", "alignItems": "center", "justifyContent": "space-between",
             "gap": 20, "padding": "8px 16px", "width": 1440, "height": "100%", "background": "#1D4ED8", "color": "#FFFFFF",
             "fontSize": 24, "fontWeight": 700, "borderRadius": 17, "border": "2px solid #EF4444", "opacity": 0.5,
-            "boxShadow": "0px 4px 16px 0px #00000040", "letterSpacing": "-0.02em", "lineHeight": 1.5, "zIndex": 3 });
+            "boxShadow": "0px 4px 16px 0px #00000040", "letterSpacing": "-0.02em", "lineHeight": 1.5, "writingMode": "vertical-rl" });
         let s = s.as_object().unwrap();
         let (cls, rest) = classes(s, false);
         assert_eq!(
             cls.join(" "),
-            "items-center bg-blue-700 border-[2px] border-red-500 rounded-[17px] shadow-[0px_4px_16px_0px_#00000040] text-white flex flex-col \
-            text-2xl font-bold gap-5 h-full justify-between tracking-[-0.02em] leading-[1.5] opacity-[0.5] w-[1440px] px-4 py-2"
+            "flex flex-col items-center justify-between gap-5 w-[1440px] h-full px-4 py-2 rounded-[17px] border-2 \
+            border-[#EF4444] bg-[#1D4ED8] text-2xl font-bold leading-normal tracking-[-0.02em] text-white \
+            shadow-[0px_4px_16px_0px_#00000040] opacity-50"
         );
         assert_eq!(
             rest,
-            *json!({ "zIndex": 3 }).as_object().unwrap(),
+            *json!({ "writingMode": "vertical-rl" }).as_object().unwrap(),
             "no class for it: stays inline"
         );
         let back = styles(&cls.join(" "));
-        for (k, v) in s.iter().filter(|(k, _)| *k != "zIndex") {
+        for (k, v) in s.iter().filter(|(k, _)| *k != "writingMode") {
             let want = match k.as_str() {
                 "padding" => json!("8px 16px 8px 16px"),
                 "background" | "color" => json!(v.as_str().unwrap().to_uppercase()),
@@ -884,6 +1116,13 @@ mod tests {
             );
         }
         assert_eq!(
+            Value::Object(styles(
+                "-mt-2 mx-auto border-b border-dashed border-gray-200 font-['IBM_Plex_Sans'] flex-1"
+            )),
+            json!({ "marginTop": -8.0, "marginLeft": "auto", "marginRight": "auto", "borderBottom": "1px dashed #E5E7EB",
+                "fontFamily": "'IBM Plex Sans'", "flex": 1 })
+        );
+        assert_eq!(
             styles("md:flex hover:bg-red-500 bg-[linear-gradient(90deg,_#000,_#fff)]")["backgroundImage"],
             "linear-gradient(90deg, #000, #fff)"
         );
@@ -894,8 +1133,8 @@ mod tests {
         let (cls, rest) = classes(grid, false);
         assert_eq!(
             cls.join(" "),
-            "content-between grid auto-rows-[120px] col-span-2 row-span-full grid-cols-3 grid-rows-[auto_1fr] \
-            justify-items-center"
+            "col-span-2 row-span-full grid grid-cols-3 grid-rows-[auto_1fr] auto-rows-[120px] justify-items-center \
+            content-between"
         );
         assert!(rest.is_empty(), "{rest:?}");
         let mut back = styles(&cls.join(" "));
@@ -908,17 +1147,5 @@ mod tests {
         assert_eq!(s["letterSpacing"], "-0.025em");
         assert_eq!(canvas::shadows(s["boxShadow"].as_str().unwrap()).len(), 2);
         assert_eq!(classes(&s, false).0[0], "bg-[length:100%_100%]");
-    }
-
-    #[test]
-    fn react_component() {
-        let d = doc::welcome_file("w");
-        let r = to_react(&d, "headline");
-        assert!(r.starts_with("export default function Headline() {\n  return (\n    <div className=\"items-end flex flex-row gap-2.5 w-full\">"), "{r}");
-        assert!(r.contains("<p className=\"text-neutral-950 text-[190px] font-black tracking-[-0.055em] leading-[1]\">"), "{r}");
-        assert!(
-            r.contains("<div className=\"bg-blue-700 rounded-[17px] h-[34px] w-[34px]\" />"),
-            "{r}"
-        );
     }
 }
